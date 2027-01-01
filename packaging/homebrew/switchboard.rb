@@ -12,8 +12,8 @@
 #       `brew install --cask ./packaging/homebrew/switchboard.rb`.)
 
 cask "switchboard" do
-  version "2.0.0"
-  sha256 "438984e2b0bf919c71e944ad6f8ed1fb398912ab50c31670c5dee125c7bd0c87"
+  version "2.0.1"
+  sha256 "a95e970eae89f1dbeb23c83506baf5667f26a49d4d9d709a168222230db8a658"
 
   url "https://github.com/windaddict/switchboard-streamdeck/releases/download/v#{version}/com.movingavg.switchboard.sdPlugin.zip"
   name "Switchboard"
