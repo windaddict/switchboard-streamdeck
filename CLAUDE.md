@@ -522,7 +522,11 @@ installed copy ships stale code. The `build` step is gated by `streamdeck valida
   remove it. `CoalescedRunner` catches, so it takes a required `onError`. Measured with the built bundle against a fake Stream Deck server
   that dropped two replies: without the handler the process exited, with it the
   plugin stayed up. `JsonValue`/`JsonObject` now come from `@elgato/utils`
-  (types only, so a dev dependency).
+  (types only, so a dev dependency). Live check (`sdk-3-live`) passed on
+  2027-01-01 on SD 8.0.1 (operator-run): keys, hold-to-capture, settings and
+  dials. Changing a key through Stream Deck 8's AI setup was not reported. The
+  SDK renames the old log at startup and creates `.0.log` only when the first
+  line is written, so a missing `.0.log` means "nothing logged yet".
 - **`fresh` is not `invalidate`.** The three agent scanners (`claude-scan.ts`,
   `codex-scan.ts`, `cursor-scan.ts`) each take a `{ fresh: true }` option
   instead of the older pattern of calling an `invalidateXScan()` before the

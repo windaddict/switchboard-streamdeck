@@ -45,13 +45,11 @@ plugin is shippable as-is.
 - [ ] Extract Open File's status-state computation into a pure `fileStatus(...)`
       helper + test.
 
-- [ ] **Live-check SDK 3 on the deck** (upgraded from 1.4.1 on 2027-01-01; tested
-      only against a fake Stream Deck server). Check hold-to-capture, a settings
-      change, the tmux dropdown, the Accessibility banner and each dial. Also
-      change a key's settings from outside its settings screen (Stream Deck 8's
-      AI key setup) and confirm the key uses them: `getSettings()` is cached
-      now, and whether Stream Deck notifies the plugin of such a change is
-      unknown.
+- [ ] **Check a settings change made outside the settings screen.** Have Stream
+      Deck 8's AI key setup change a Switchboard key and confirm the key uses the
+      new value. SDK 3 caches `getSettings()`, and whether Stream Deck notifies
+      the plugin of such a change is unknown. The rest of the SDK 3 live check
+      passed on 2027-01-01.
 - [ ] **SDK 3 can cache an old settings value** (Impasse F003, 2027-01-01).
       `setSettings` clears the cache, but the reply to a `getSettings` sent just
       before the write refills it with the old value, and later reads keep it
