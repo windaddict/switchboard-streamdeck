@@ -9,7 +9,7 @@
 		"postbuild": "npm run validate",
 		"build:helper": "bash scripts/build-helpers.sh",
 		"validate": "streamdeck validate com.movingavg.switchboard.sdPlugin",
-		"pack": "streamdeck pack com.movingavg.switchboard.sdPlugin --output dist --force",
+		"pack": "npx --yes @elgato/cli@1.7.4 pack com.movingavg.switchboard.sdPlugin --output dist --force",
 		"pack:zip": "git diff --quiet HEAD -- com.movingavg.switchboard.sdPlugin || { echo 'pack:zip: the plugin folder has uncommitted changes; the zip ships committed files only' >&2; exit 1; }; mkdir -p dist && git archive --format=zip -o dist/com.movingavg.switchboard.sdPlugin.zip HEAD com.movingavg.switchboard.sdPlugin",
 		"watch": "rollup -c -w",
 		"test": "vitest run",

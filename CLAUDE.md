@@ -574,6 +574,11 @@ Short version — see that command for the exact, ordered steps. Session-learned
   `feat:` in the delta makes it a MINOR, whatever prompted the release.
 - `npm run pack` rewrites manifest.json WITHOUT its trailing newline — after packing,
   `git checkout -- com.movingavg.switchboard.sdPlugin/manifest.json`.
+- `npm run pack` is pinned to `@elgato/cli@1.7.4` on purpose. 1.10.8 writes Unix
+  modes into the `.streamDeckPlugin` and marks `bin/macos/*` as 0644
+  (non-executable); 1.7.4 records no Unix mode, as in v2.0.0. Whether Stream
+  Deck honours the mode on install is untested, and Scroll and Arrange need the
+  helpers executable. Check with `unzip -Z` before unpinning.
 - `npm run pack:zip` ships ONLY committed files (`git archive HEAD`) and refuses
   a dirty plugin folder. Before v1.5.0 it ran `ditto` over the whole folder, and
   every release zip from v1.0.0 to v1.4.1 shipped the operator's `logs/` (paths,
