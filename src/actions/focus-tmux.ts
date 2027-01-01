@@ -1,6 +1,5 @@
 import streamDeck, {
 	action,
-	type JsonValue,
 	type KeyAction,
 	type KeyDownEvent,
 	type KeyUpEvent,
@@ -9,6 +8,7 @@ import streamDeck, {
 	type WillAppearEvent,
 	type WillDisappearEvent,
 } from "@elgato/streamdeck";
+import type { JsonValue } from "@elgato/utils";
 
 import { runAppleScript, runJxa } from "../applescript/runner.js";
 import { CoalescedRunner, shouldPollThisTick } from "../mac/coalesce.js";
@@ -38,6 +38,7 @@ import { invalidateFrontTmux, resolveFrontTmux } from "../mac/front-tmux.js";
 import { captureTmuxTarget } from "../mac/tmux-window.js";
 import { runFocusPress } from "./focus-lock.js";
 import { noteClaudeAgentsSource } from "./agents-source-log.js";
+import { reportRejection } from "./report-rejection.js";
 
 type FocusTmuxSettings = {
 	/** Target window: "session:name", "session:@id#pid-start" for a window whose
@@ -66,7 +67,10 @@ export class FocusTmuxWindow extends SingletonAction<FocusTmuxSettings> {
 	private readonly gate = new PressGate();
 	private readonly visible = new Map<string, KeyAction<FocusTmuxSettings>>();
 	private timer?: ReturnType<typeof setInterval>;
-	private readonly refresher = new CoalescedRunner(() => this.doRefreshAll());
+	private readonly refresher = new CoalescedRunner(
+		() => this.doRefreshAll(),
+		(err) => reportRejection(err, "Focus tmux poll failed"),
+	);
 	private spin = 0; // poll tick counter — rotates the working spark
 	private tick = 0; // interval counter for the adaptive idle gate
 	/** Last tick saw a frontmost terminal / hot key / working Claude. */
@@ -315,6 +319,6 @@ export class FocusTmuxWindow extends SingletonAction<FocusTmuxSettings> {
 		if (failed) streamDeck.logger.warn(`Focus tmux dropdown: tmux list-windows failed (${result.stderr || "no server?"}); offering no windows.`);
 		if (skipped > 0) streamDeck.logger.warn(`Focus tmux: ${skipped} tmux window(s) left out of the dropdown — no target names them uniquely.`);
 
-		await streamDeck.ui.current?.sendToPropertyInspector({ event: "getTmuxWindows", items });
+		await streamDeck.ui.sendToPropertyInspector({ event: "getTmuxWindows", items });
 	}
 }

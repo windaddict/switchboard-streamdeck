@@ -45,12 +45,30 @@ plugin is shippable as-is.
 - [ ] Extract Open File's status-state computation into a pure `fileStatus(...)`
       helper + test.
 
-- [ ] **Upgrade `@elgato/streamdeck` 1.4.1 to 3.x.** Touch points: `streamDeck.ui.current`
-      (`pi-permissions.ts`, `focus-tmux.ts`), `onDidReceiveSettings` overrides
-      (`open-file.ts`, `paste-snippet.ts`), mandatory settings generics on
-      `DialAction`/`KeyAction`, and the tsconfig move to NodeNext. The three
-      legacy actions it was to be paired with were retired in v2.0.0, so it now
-      stands alone.
+- [ ] **Check a settings change made outside the settings screen.** Have Stream
+      Deck 8's AI key setup change a Switchboard key and confirm the key uses the
+      new value. SDK 3 caches `getSettings()`, and whether Stream Deck notifies
+      the plugin of such a change is unknown. The rest of the SDK 3 live check
+      passed on 2027-01-01.
+- [ ] **SDK 3 can cache an old settings value** (Impasse F003, 2027-01-01).
+      `setSettings` clears the cache, but the reply to a `getSettings` sent just
+      before the write refills it with the old value, and later reads keep it
+      until the next settings event or write. Needs a cache-miss read in flight
+      at the moment of a write, so a window of milliseconds. The fix belongs in
+      the SDK; `streamDeck.settings.useLegacySettingsBehavior = true` avoids it.
+- [ ] **Overlapping gestures can lose a settings write** (Impasse F005, older than
+      SDK 3). Window Ring reads, awaits AppleScript, then writes, with no
+      `serialize`, so two fast taps can advance once; its class comment claims
+      otherwise. Scroll Window's speed toggle computes from the event's settings.
+      Fix: `serialize` per action id and read settings inside it.
+- [ ] **A settings-screen reply can reach the wrong screen** (Impasse F007, older
+      than SDK 3). The tmux dropdown and the Accessibility check await work, then
+      send to whichever screen is open. Check `streamDeck.ui.action?.id` against
+      the requester first.
+- [ ] **Support Stream Deck 8's AI key setup** once Elgato documents it. SDK
+      3.0.9 has no API for it. Elgato's Zoom plugin ships
+      `assistant/schemas/*.json` and `assistant/descriptions/*.md` per action,
+      and the SDK repo has an unmerged `elgato-assistant` branch.
 - [ ] Skip the poll timer for `isInMultiAction` instances of Focus tmux, Open File
       and Paste Snippet (their face is never drawn there).
 

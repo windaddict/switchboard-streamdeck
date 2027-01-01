@@ -2,7 +2,6 @@ import { execFile } from "node:child_process";
 
 import streamDeck, {
 	action,
-	type JsonValue,
 	type KeyAction,
 	type KeyDownEvent,
 	type KeyUpEvent,
@@ -11,6 +10,7 @@ import streamDeck, {
 	type WillAppearEvent,
 	type WillDisappearEvent,
 } from "@elgato/streamdeck";
+import type { JsonValue } from "@elgato/utils";
 
 import { runAppleScript } from "../applescript/runner.js";
 import { FRONT_WINDOW_SCRIPT, parseFrontWindow } from "../mac/app-windows.js";

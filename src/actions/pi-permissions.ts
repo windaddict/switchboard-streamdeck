@@ -18,6 +18,6 @@ export async function respondToAccessibilityCheck(
 	if (event !== "checkAccessibility") return false;
 
 	const trusted = await checkAccessibility(baseUrl);
-	await streamDeck.ui.current?.sendToPropertyInspector({ event: "checkAccessibility", trusted });
+	await streamDeck.ui.sendToPropertyInspector({ event: "checkAccessibility", trusted });
 	return true;
 }
