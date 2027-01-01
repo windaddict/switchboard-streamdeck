@@ -7,12 +7,17 @@ function deferred(): { promise: Promise<void>; resolve: () => void } {
 	return { promise, resolve };
 }
 
+/** For jobs that must not fail. */
+const unexpected = (err: unknown): never => {
+	throw err;
+};
+
 describe("CoalescedRunner", () => {
 	it("runs the job once for a lone request", async () => {
 		let runs = 0;
 		const r = new CoalescedRunner(async () => {
 			runs++;
-		});
+		}, unexpected);
 		await r.request();
 		expect(runs).toBe(1);
 	});
@@ -24,7 +29,7 @@ describe("CoalescedRunner", () => {
 			const gate = gates[runs];
 			runs++;
 			if (gate) await gate.promise;
-		});
+		}, unexpected);
 		const first = r.request();
 		// Three explicit requests while run 1 is in flight — the old guard
 		// dropped all of them; here they coalesce into one rerun.
@@ -50,7 +55,7 @@ describe("CoalescedRunner", () => {
 				await gate.promise; // in-flight tick straddles the change
 			}
 			seen.push(state);
-		});
+		}, unexpected);
 		const p = r.request();
 		state = "new"; // capture happens mid-tick
 		void r.request(); // the post-capture repaint request
@@ -62,12 +67,18 @@ describe("CoalescedRunner", () => {
 
 	it("a throwing job neither wedges the runner nor kills the queued rerun", async () => {
 		let runs = 0;
-		const r = new CoalescedRunner(async () => {
-			runs++;
-			if (runs === 1) throw new Error("boom");
-		});
+		const errors: unknown[] = [];
+		const boom = new Error("boom");
+		const r = new CoalescedRunner(
+			async () => {
+				runs++;
+				if (runs === 1) throw boom;
+			},
+			(err) => errors.push(err),
+		);
 		await r.request();
 		expect(runs).toBe(1);
+		expect(errors, "a failed job must be reported, never dropped").toEqual([boom]);
 		await r.request();
 		expect(runs).toBe(2);
 	});

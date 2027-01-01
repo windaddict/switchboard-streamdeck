@@ -1,28 +1,856 @@
-import require$$0$3 from 'events';
-import require$$1$1 from 'https';
-import require$$2$1 from 'http';
+import require$$0$4 from 'events';
+import require$$1$2 from 'https';
+import require$$0 from 'http';
 import require$$3 from 'net';
-import require$$4 from 'tls';
-import require$$1 from 'crypto';
-import require$$0$2 from 'stream';
-import require$$7 from 'url';
-import require$$0 from 'zlib';
-import require$$0$1 from 'buffer';
-import require$$2 from 'util';
+import require$$4 from 'querystring';
+import require$$5 from 'tls';
+import require$$1$1 from 'crypto';
+import require$$0$3 from 'stream';
+import require$$8 from 'url';
+import require$$0$1 from 'zlib';
+import require$$1 from 'util';
+import require$$0$2 from 'buffer';
 import path, { join } from 'node:path';
 import { cwd } from 'node:process';
 import fs, { existsSync, readFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { readdir, stat, open, realpath } from 'node:fs/promises';
 import { homedir } from 'node:os';
 
-/**!
- * @author Elgato
- * @module elgato/streamdeck
- * @license MIT
- * @copyright Copyright (c) Corsair Memory Inc.
+/**
+ * Default language supported by all i18n providers.
  */
+const defaultLanguage = "en";
+
+/**
+ * Creates a {@link IDisposable} that defers the disposing to the {@link dispose} function; disposing is guarded so that it may only occur once.
+ * @param dispose Function responsible for disposing.
+ * @returns Disposable whereby the disposing is delegated to the {@link dispose}  function.
+ */
+function deferredDisposable(dispose) {
+    let isDisposed = false;
+    const guardedDispose = () => {
+        if (!isDisposed) {
+            dispose();
+            isDisposed = true;
+        }
+    };
+    return {
+        [Symbol.dispose]: guardedDispose,
+        dispose: guardedDispose,
+    };
+}
+
+const DEFAULT_OPTIONS = Object.freeze({});
+/**
+ * An event emitter that enables the listening for, and emitting of, events.
+ */
+class EventEmitter {
+    /**
+     * Underlying collection of events and their listeners.
+     */
+    events = new Map();
+    /**
+     * Adds the event {@link listener} for the event named {@link eventName}.
+     * @param eventName Name of the event.
+     * @param listener Event listener function.
+     * @param options Event listener options.
+     * @returns This instance with the {@link listener} added.
+     */
+    addListener(eventName, listener, options = DEFAULT_OPTIONS) {
+        this.#add(eventName, listener, options, false);
+        return this;
+    }
+    /**
+     * Adds the event {@link listener} for the event named {@link eventName}, and returns a disposable capable of removing the event listener.
+     * @param eventName Name of the event.
+     * @param listener Event listener function.
+     * @param options Event listener options.
+     * @returns A disposable that removes the listener when disposed.
+     */
+    disposableOn(eventName, listener, options = DEFAULT_OPTIONS) {
+        const newListener = this.#add(eventName, listener, options, false);
+        return deferredDisposable(() => {
+            if (newListener) {
+                this.#remove(eventName, newListener);
+            }
+        });
+    }
+    /**
+     * Emits the {@link eventName}, invoking all event listeners with the specified {@link args}.
+     *
+     * Only events defined by the event map can be emitted; `newListener` and `removeListener` are emitted internally.
+     * @param eventName Name of the event.
+     * @param args Arguments supplied to each event listener.
+     * @returns `true` when there was a listener associated with the event; otherwise `false`.
+     */
+    emit(eventName, ...args) {
+        if (eventName === "newListener" || eventName === "removeListener") {
+            throw new Error(`Meta events "newListener" and "removeListener" cannot be emitted externally.`);
+        }
+        return this.#emit(eventName, args);
+    }
+    /**
+     * Gets the event names with event listeners.
+     * @returns Event names.
+     */
+    eventNames() {
+        return Array.from(this.events.keys());
+    }
+    /**
+     * Gets the number of event listeners for the event named {@link eventName}. When a {@link listener} is defined, only matching event listeners are counted.
+     * @param eventName Name of the event.
+     * @param listener Optional event listener to count.
+     * @returns Number of event listeners.
+     */
+    listenerCount(eventName, listener) {
+        const listeners = this.events.get(eventName)?.listeners ?? [];
+        return listeners.filter(({ disposed, invoke }) => !disposed && (listener === undefined || invoke === listener))
+            .length;
+    }
+    /**
+     * Gets the event listeners for the event named {@link eventName}.
+     * @param eventName Name of the event.
+     * @returns The event listeners.
+     */
+    listeners(eventName) {
+        return (this.events.get(eventName)?.listeners ?? [])
+            .filter(({ disposed }) => !disposed)
+            .map(({ invoke }) => invoke);
+    }
+    /**
+     * Removes all instances of the event {@link listener} registered with {@link eventName}.
+     * @param eventName Name of the event.
+     * @param listener Event listener function.
+     * @returns This instance with the event {@link listener} removed.
+     */
+    off(eventName, listener) {
+        return this.removeListener(eventName, listener);
+    }
+    /**
+     * Adds the event {@link listener} for the event named {@link eventName}.
+     * @param eventName Name of the event.
+     * @param listener Event listener function.
+     * @param options Event listener options.
+     * @returns This instance with the event {@link listener} added.
+     */
+    on(eventName, listener, options = DEFAULT_OPTIONS) {
+        return this.addListener(eventName, listener, options);
+    }
+    /**
+     * Adds the **one-time** event {@link listener} for the event named {@link eventName}.
+     * @param eventName Name of the event.
+     * @param listener Event listener function.
+     * @param options Event listener options.
+     * @returns This instance with the event {@link listener} added.
+     */
+    once(eventName, listener, options = DEFAULT_OPTIONS) {
+        this.#add(eventName, listener, { once: true, signal: options.signal }, false);
+        return this;
+    }
+    /**
+     * Adds the event {@link listener} to the beginning of the listeners for the event named {@link eventName}.
+     * @param eventName Name of the event.
+     * @param listener Event listener function.
+     * @param options Event listener options.
+     * @returns This instance with the event {@link listener} prepended.
+     */
+    prependListener(eventName, listener, options = DEFAULT_OPTIONS) {
+        this.#add(eventName, listener, options, true);
+        return this;
+    }
+    /**
+     * Adds the **one-time** event {@link listener} to the beginning of the listeners for the event named {@link eventName}.
+     * @param eventName Name of the event.
+     * @param listener Event listener function.
+     * @param options Event listener options.
+     * @returns This instance with the event {@link listener} prepended.
+     */
+    prependOnceListener(eventName, listener, options = DEFAULT_OPTIONS) {
+        this.#add(eventName, listener, { once: true, signal: options.signal }, true);
+        return this;
+    }
+    /**
+     * Removes all event listeners for the event named {@link eventName}.
+     * @param eventName Name of the event.
+     * @returns This instance with the event listeners removed
+     */
+    removeAllListeners(eventName) {
+        const event = this.events.get(eventName);
+        if (!event) {
+            return this;
+        }
+        try {
+            // Iterate over a snapshot, as "removeListener" handlers may mutate the listeners.
+            for (const listener of [...event.listeners]) {
+                this.#dispose(eventName, listener);
+            }
+        }
+        finally {
+            this.#cleanup(eventName);
+        }
+        return this;
+    }
+    /**
+     * Removes all matching event {@link listener} registered with {@link eventName}.
+     * @param eventName Name of the event.
+     * @param listener Event listener function.
+     * @returns This instance with the event {@link listener} removed.
+     */
+    removeListener(eventName, listener) {
+        const event = this.events.get(eventName);
+        if (!event) {
+            return this;
+        }
+        try {
+            // Iterate over a snapshot, as "removeListener" handlers may mutate the listeners.
+            for (const currListener of [...event.listeners]) {
+                if (currListener.invoke === listener) {
+                    this.#dispose(eventName, currListener);
+                }
+            }
+        }
+        finally {
+            this.#cleanup(eventName);
+        }
+        return this;
+    }
+    /**
+     * Registers the event {@link listener} for the event named {@link eventName}.
+     *
+     * Emits `newListener` before the listener is registered (unless {@link eventName} is `newListener`). When
+     * {@link EventListenerOptions.signal} is provided, the listener is removed when the signal is aborted.
+     * @param eventName Name of the event.
+     * @param listener Event listener function.
+     * @param options Event listener options.
+     * @param prepend Whether the listener is added to the beginning, rather than the end, of the event's listeners.
+     * @returns The registered listener; otherwise `undefined` when {@link EventListenerOptions.signal} is, or becomes, aborted
+     * before registration.
+     */
+    #add(eventName, listener, options, prepend) {
+        // When the signal is already aborted, do nothing.
+        const { signal } = options;
+        if (signal?.aborted) {
+            return;
+        }
+        // Notify meta-event handlers before registering, so a throwing handler leaves no partial state.
+        if (eventName !== "newListener") {
+            this.#emit("newListener", [eventName, listener]);
+        }
+        // The signal may have been aborted by a "newListener" handler.
+        if (signal?.aborted) {
+            return;
+        }
+        const newListener = {
+            disposed: false,
+            invoke: listener,
+            once: options.once,
+            onAbort: undefined,
+            signal,
+        };
+        // Only listeners with a signal require a closure, as the signal must be given a function to call.
+        if (signal) {
+            newListener.onAbort = () => this.#remove(eventName, newListener);
+            signal.addEventListener("abort", newListener.onAbort, { once: true });
+        }
+        // Get the current entry, or create an empty one and save it.
+        let event = this.events.get(eventName);
+        if (event === undefined) {
+            event = { listeners: [], needsCleanup: false };
+            this.events.set(eventName, event);
+        }
+        if (prepend) {
+            event.listeners.unshift(newListener);
+        }
+        else {
+            event.listeners.push(newListener);
+        }
+        return newListener;
+    }
+    /**
+     * Removes disposed listeners from the event named {@link eventName}, and deletes the event when no listeners remain.
+     *
+     * Disposing of a listener only flags it; this performs the removal, and is called once an operation has finished
+     * disposing of listeners.
+     * @param eventName Name of the event.
+     */
+    #cleanup(eventName) {
+        const event = this.events.get(eventName);
+        if (!event?.needsCleanup) {
+            return;
+        }
+        event.needsCleanup = false;
+        // Compact in place, preserving order, to avoid the per-item cost of splicing.
+        const { listeners } = event;
+        let write = 0;
+        for (const listener of listeners) {
+            if (!listener.disposed) {
+                listeners[write++] = listener;
+            }
+        }
+        listeners.length = write;
+        if (write === 0) {
+            this.events.delete(eventName);
+        }
+    }
+    /**
+     * Disposes of the {@link listener}, flagging it, and the event named {@link eventName}, for cleanup.
+     *
+     * Unregisters the abort handler from the listener's signal, and emits `removeListener` unless the listener belongs to
+     * `removeListener`, or was removed by its signal being aborted.
+     * @param eventName Name of the event the listener is registered with.
+     * @param listener Listener to dispose of.
+     */
+    #dispose(eventName, listener) {
+        if (listener.disposed) {
+            return;
+        }
+        // Flag before notifying, so re-entrant emits and disposals see the listener as removed.
+        listener.disposed = true;
+        const event = this.events.get(eventName);
+        if (event) {
+            event.needsCleanup = true;
+        }
+        const { onAbort, signal } = listener;
+        if (signal && onAbort) {
+            signal.removeEventListener("abort", onAbort);
+        }
+        if (eventName !== "removeListener" && signal?.aborted !== true) {
+            this.#emit("removeListener", [eventName, listener.invoke]);
+        }
+    }
+    /**
+     * Emits the {@link eventName}, invoking all event listeners with the specified {@link args}.
+     * @param eventName Name of the event, including built-in events.
+     * @param args Arguments supplied to each event listener.
+     * @returns `true` when there was a listener associated with the event; otherwise `false`.
+     */
+    #emit(eventName, args) {
+        const event = this.events.get(eventName);
+        if (event === undefined) {
+            return false;
+        }
+        let emitted = false;
+        try {
+            // Iterate over a snapshot so listeners added or removed during emission do not affect this emission.
+            for (const listener of [...event.listeners]) {
+                if (listener.disposed) {
+                    continue;
+                }
+                // An earlier "abort" handler may emit before this listener's own abort handler has run.
+                if (listener.signal?.aborted) {
+                    this.#dispose(eventName, listener);
+                    continue;
+                }
+                if (listener.once) {
+                    this.#dispose(eventName, listener);
+                }
+                emitted = true;
+                // Invoke unbound, so the callback cannot access the listener record via `this`.
+                const { invoke } = listener;
+                invoke(...args);
+            }
+        }
+        finally {
+            this.#cleanup(eventName);
+        }
+        return emitted;
+    }
+    /**
+     * Disposes of the {@link listener}, and immediately removes it from the event named {@link eventName}.
+     * @param eventName Name of the event the listener is registered with.
+     * @param listener Listener to remove.
+     */
+    #remove(eventName, listener) {
+        try {
+            this.#dispose(eventName, listener);
+        }
+        finally {
+            this.#cleanup(eventName);
+        }
+    }
+}
+
+/**
+ * Prevents the modification of existing property attributes and values on the value, and all of its child properties, and prevents the addition of new properties.
+ * @param value Value to freeze.
+ */
+function freeze(value) {
+    if (value !== undefined && value !== null && typeof value === "object" && !Object.isFrozen(value)) {
+        Object.freeze(value);
+        Object.values(value).forEach(freeze);
+    }
+}
+
+/**
+ * Gets the value at the specified {@link path}.
+ * @param source Source object that is being read from.
+ * @param path Path to the property to get.
+ * @returns Value of the property.
+ */
+function get(source, path) {
+    const props = path.split(".");
+    return props.reduce((obj, prop) => obj && obj[prop], source);
+}
+
+/**
+ * “Internationalization (i18n) provider, responsible for managing localizations and translating resources.
+ */
+class I18nProvider {
+    /**
+     * Backing field for the default language.
+     */
+    #language;
+    /**
+     * Map of localized resources, indexed by their language.
+     */
+    #translations = new Map();
+    /**
+     * Function responsible for providing localized resources for a given language.
+     */
+    #readTranslations;
+    /**
+     * Internal events handler.
+     */
+    #events = new EventEmitter();
+    /**
+     * Initializes a new instance of the {@link I18nProvider} class.
+     * @param language The default language to be used when retrieving translations for a given key.
+     * @param readTranslations Function responsible for providing localized resources for a given language.
+     */
+    constructor(language, readTranslations) {
+        this.#language = language;
+        this.#readTranslations = readTranslations;
+    }
+    /**
+     * The default language of the provider.
+     * @returns The language.
+     */
+    get language() {
+        return this.#language;
+    }
+    /**
+     * The default language of the provider.
+     * @param value The language.
+     */
+    set language(value) {
+        if (this.#language !== value) {
+            this.#language = value;
+            this.#events.emit("languageChange", value);
+        }
+    }
+    /**
+     * Adds an event listener that is called when the language within the provider changes.
+     * @param listener Listener function to be called.
+     * @returns Resource manager that, when disposed, removes the event listener.
+     */
+    onLanguageChange(listener) {
+        return this.#events.disposableOn("languageChange", listener);
+    }
+    /**
+     * Translates the specified {@link key}, as defined within the resources for the {@link language}.
+     * When the key is not found, the default language is checked. Alias of {@link I18nProvider.translate}.
+     * @param key Key of the translation.
+     * @param language Optional language to get the translation for; otherwise the default language.
+     * @returns The translation; otherwise the key.
+     */
+    t(key, language = this.language) {
+        return this.translate(key, language);
+    }
+    /**
+     * Translates the specified {@link key}, as defined within the resources for the {@link language}.
+     * When the key is not found, the default language is checked.
+     * @param key Key of the translation.
+     * @param language Optional language to get the translation for; otherwise the default language.
+     * @returns The translation; otherwise the key.
+     */
+    translate(key, language = this.language) {
+        // Determine the languages to search for.
+        const languages = new Set([
+            language,
+            language.replaceAll("_", "-").split("-").at(0),
+            defaultLanguage,
+        ]);
+        // Attempt to find the resource for the languages.
+        for (const language of languages) {
+            const resource = get(this.getTranslations(language), key);
+            if (resource) {
+                return resource.toString();
+            }
+        }
+        // Otherwise fallback to the key.
+        return key;
+    }
+    /**
+     * Gets the translations for the specified language.
+     * @param language Language whose translations are being retrieved.
+     * @returns The translations; otherwise `null`.
+     */
+    getTranslations(language) {
+        let translations = this.#translations.get(language);
+        if (translations === undefined) {
+            translations = this.#readTranslations(language);
+            freeze(translations);
+            this.#translations.set(language, translations);
+        }
+        return translations;
+    }
+}
+
+/**
+ * Provides a read-only iterable collection of items that also acts as a partial polyfill for iterator helpers.
+ */
+class Enumerable {
+    /**
+     * Backing function responsible for providing the iterator of items.
+     */
+    #items;
+    /**
+     * Backing function for {@link Enumerable.length}.
+     */
+    #length;
+    /**
+     * Captured iterator from the underlying iterable; used to fulfil {@link IterableIterator} methods.
+     */
+    #iterator;
+    /**
+     * Initializes a new instance of the {@link Enumerable} class.
+     * @param source Source that contains the items.
+     * @returns The enumerable.
+     */
+    constructor(source) {
+        if (source instanceof Enumerable) {
+            // Enumerable
+            this.#items = source.#items;
+            this.#length = source.#length;
+        }
+        else if (Array.isArray(source)) {
+            // Array
+            this.#items = () => source.values();
+            this.#length = () => source.length;
+        }
+        else if (source instanceof Map || source instanceof Set) {
+            // Map or Set
+            this.#items = () => source.values();
+            this.#length = () => source.size;
+        }
+        else {
+            // IterableIterator delegate
+            this.#items = source;
+            this.#length = () => {
+                let i = 0;
+                // eslint-disable-next-line @typescript-eslint/no-unused-vars
+                for (const _ of this) {
+                    i++;
+                }
+                return i;
+            };
+        }
+    }
+    /**
+     * Gets the number of items in the enumerable.
+     * @returns The number of items.
+     */
+    get length() {
+        return this.#length();
+    }
+    /**
+     * Gets the iterator for the enumerable.
+     * @yields The items.
+     */
+    *[Symbol.iterator]() {
+        for (const item of this.#items()) {
+            yield item;
+        }
+    }
+    /**
+     * Transforms each item within this iterator to an indexed pair, with each pair represented as an array.
+     * @returns An iterator of indexed pairs.
+     */
+    asIndexedPairs() {
+        return new Enumerable(function* () {
+            let i = 0;
+            for (const item of this) {
+                yield [i++, item];
+            }
+        }.bind(this));
+    }
+    /**
+     * Returns an iterator with the first items dropped, up to the specified limit.
+     * @param limit The number of elements to drop from the start of the iteration.
+     * @returns An iterator of items after the limit.
+     */
+    drop(limit) {
+        if (isNaN(limit) || limit < 0) {
+            throw new RangeError("limit must be 0, or a positive number");
+        }
+        return new Enumerable(function* () {
+            let i = 0;
+            for (const item of this) {
+                if (i++ >= limit) {
+                    yield item;
+                }
+            }
+        }.bind(this));
+    }
+    /**
+     * Determines whether all items satisfy the specified predicate.
+     * @param predicate Function that determines whether each item fulfils the predicate.
+     * @returns `true` when all items satisfy the predicate; otherwise `false`.
+     */
+    every(predicate) {
+        for (const item of this) {
+            if (!predicate(item)) {
+                return false;
+            }
+        }
+        return true;
+    }
+    /**
+     * Returns an iterator of items that meet the specified predicate..
+     * @param predicate Function that determines which items to filter.
+     * @returns An iterator of filtered items.
+     */
+    filter(predicate) {
+        return new Enumerable(function* () {
+            for (const item of this) {
+                if (predicate(item)) {
+                    yield item;
+                }
+            }
+        }.bind(this));
+    }
+    /**
+     * Finds the first item that satisfies the specified predicate.
+     * @param predicate Predicate to match items against.
+     * @returns The first item that satisfied the predicate; otherwise `undefined`.
+     */
+    find(predicate) {
+        for (const item of this) {
+            if (predicate(item)) {
+                return item;
+            }
+        }
+    }
+    /**
+     * Finds the last item that satisfies the specified predicate.
+     * @param predicate Predicate to match items against.
+     * @returns The first item that satisfied the predicate; otherwise `undefined`.
+     */
+    findLast(predicate) {
+        let result = undefined;
+        for (const item of this) {
+            if (predicate(item)) {
+                result = item;
+            }
+        }
+        return result;
+    }
+    /**
+     * Returns an iterator containing items transformed using the specified mapper function.
+     * @param mapper Function responsible for transforming each item.
+     * @returns An iterator of transformed items.
+     */
+    flatMap(mapper) {
+        return new Enumerable(function* () {
+            for (const item of this) {
+                for (const mapped of mapper(item)) {
+                    yield mapped;
+                }
+            }
+        }.bind(this));
+    }
+    /**
+     * Iterates over each item, and invokes the specified function.
+     * @param fn Function to invoke against each item.
+     */
+    forEach(fn) {
+        for (const item of this) {
+            fn(item);
+        }
+    }
+    /**
+     * Determines whether the search item exists in the collection exists.
+     * @param search Item to search for.
+     * @returns `true` when the item was found; otherwise `false`.
+     */
+    includes(search) {
+        return this.some((item) => item === search);
+    }
+    /**
+     * Returns an iterator of mapped items using the mapper function.
+     * @param mapper Function responsible for mapping the items.
+     * @returns An iterator of mapped items.
+     */
+    map(mapper) {
+        return new Enumerable(function* () {
+            for (const item of this) {
+                yield mapper(item);
+            }
+        }.bind(this));
+    }
+    /**
+     * Captures the underlying iterable, if it is not already captured, and gets the next item in the iterator.
+     * @param args Optional values to send to the generator.
+     * @returns An iterator result of the current iteration; when `done` is `false`, the current `value` is provided.
+     */
+    next(...args) {
+        this.#iterator ??= this.#items();
+        const result = this.#iterator.next(...args);
+        if (result.done) {
+            this.#iterator = undefined;
+        }
+        return result;
+    }
+    /**
+     * Applies the accumulator function to each item, and returns the result.
+     * @param accumulator Function responsible for accumulating all items within the collection.
+     * @param initial Initial value supplied to the accumulator.
+     * @returns Result of accumulating each value.
+     */
+    reduce(accumulator, initial) {
+        if (this.length === 0) {
+            if (initial === undefined) {
+                throw new TypeError("Reduce of empty enumerable with no initial value.");
+            }
+            return initial;
+        }
+        let result = initial;
+        for (const item of this) {
+            if (result === undefined) {
+                result = item;
+            }
+            else {
+                result = accumulator(result, item);
+            }
+        }
+        return result;
+    }
+    /**
+     * Acts as if a `return` statement is inserted in the generator's body at the current suspended position.
+     *
+     * Please note, in the context of an {@link Enumerable}, calling {@link Enumerable.return} will clear the captured iterator,
+     * if there is one. Subsequent calls to {@link Enumerable.next} will result in re-capturing the underlying iterable, and
+     * yielding items from the beginning.
+     * @param value Value to return.
+     * @returns The value as an iterator result.
+     */
+    return(value) {
+        this.#iterator = undefined;
+        return { done: true, value };
+    }
+    /**
+     * Determines whether an item in the collection exists that satisfies the specified predicate.
+     * @param predicate Function used to search for an item.
+     * @returns `true` when the item was found; otherwise `false`.
+     */
+    some(predicate) {
+        for (const item of this) {
+            if (predicate(item)) {
+                return true;
+            }
+        }
+        return false;
+    }
+    /**
+     * Returns an iterator with the items, from 0, up to the specified limit.
+     * @param limit Limit of items to take.
+     * @returns An iterator of items from 0 to the limit.
+     */
+    take(limit) {
+        if (isNaN(limit) || limit < 0) {
+            throw new RangeError("limit must be 0, or a positive number");
+        }
+        return new Enumerable(function* () {
+            let i = 0;
+            for (const item of this) {
+                if (i++ < limit) {
+                    yield item;
+                }
+            }
+        }.bind(this));
+    }
+    /**
+     * Acts as if a `throw` statement is inserted in the generator's body at the current suspended position.
+     * @param e Error to throw.
+     */
+    throw(e) {
+        throw e;
+    }
+    /**
+     * Converts this iterator to an array.
+     * @returns The array of items from this iterator.
+     */
+    toArray() {
+        return Array.from(this);
+    }
+    /**
+     * Converts this iterator to serializable collection.
+     * @returns The serializable collection of items.
+     */
+    toJSON() {
+        return this.toArray();
+    }
+    /**
+     * Converts this iterator to a string.
+     * @returns The string.
+     */
+    toString() {
+        return `${this.toArray()}`;
+    }
+}
+
+// Polyfill, explicit resource management https://www.typescriptlang.org/docs/handbook/release-notes/typescript-5-2.html#using-declarations-and-explicit-resource-management
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+Symbol.dispose ??= Symbol("Symbol.dispose");
+
+/**
+ * Provides a wrapper around a value that is lazily instantiated.
+ */
+class Lazy {
+    /**
+     * Private backing field for {@link Lazy.value}.
+     */
+    #value = undefined;
+    /**
+     * Factory responsible for instantiating the value.
+     */
+    #valueFactory;
+    /**
+     * Initializes a new instance of the {@link Lazy} class.
+     * @param valueFactory The factory responsible for instantiating the value.
+     */
+    constructor(valueFactory) {
+        this.#valueFactory = valueFactory;
+    }
+    /**
+     * Gets the value.
+     * @returns The value.
+     */
+    get value() {
+        if (this.#value === undefined) {
+            this.#value = this.#valueFactory();
+        }
+        return this.#value;
+    }
+}
+
+/**
+ * Returns an object that contains a promise and two functions to resolve or reject it.
+ * @returns The promise, and the resolve and reject functions.
+ */
+function withResolvers() {
+    let resolve;
+    let reject;
+    const promise = new Promise((res, rej) => {
+        resolve = res;
+        reject = rej;
+    });
+    return { promise, resolve, reject };
+}
+
 /**
  * Stream Deck device types.
  */
@@ -87,16 +915,16 @@ var DeviceType;
 })(DeviceType || (DeviceType = {}));
 
 /**
- * List of available types that can be applied to {@link Bar} and {@link GBar} to determine their style.
+ * List of available types that can be applied to `Bar` and `GBar` to determine their style.
  */
 var BarSubType;
 (function (BarSubType) {
     /**
-     * Rectangle bar; the bar fills from left to right, determined by the {@link Bar.value}, similar to a standard progress bar.
+     * Rectangle bar; the bar fills from left to right, determined by the `Bar.value`, similar to a standard progress bar.
      */
     BarSubType[BarSubType["Rectangle"] = 0] = "Rectangle";
     /**
-     * Rectangle bar; the bar fills outwards from the centre of the bar, determined by the {@link Bar.value}.
+     * Rectangle bar; the bar fills outwards from the centre of the bar, determined by the `Bar.value`.
      * @example
      * // Value is 2, range is 1-10.
      * // [  ███     ]
@@ -106,18 +934,60 @@ var BarSubType;
      */
     BarSubType[BarSubType["DoubleRectangle"] = 1] = "DoubleRectangle";
     /**
-     * Trapezoid bar, represented as a right-angle triangle; the bar fills from left to right, determined by the {@link Bar.value}, similar to a volume meter.
+     * Trapezoid bar, represented as a right-angle triangle; the bar fills from left to right, determined by the `Bar.value`, similar to a volume meter.
      */
     BarSubType[BarSubType["Trapezoid"] = 2] = "Trapezoid";
     /**
-     * Trapezoid bar, represented by two right-angle triangles; the bar fills outwards from the centre of the bar, determined by the {@link Bar.value}. See {@link BarSubType.DoubleRectangle}.
+     * Trapezoid bar, represented by two right-angle triangles; the bar fills outwards from the centre of the bar, determined by the `Bar.value`. See `BarSubType.DoubleRectangle`.
      */
     BarSubType[BarSubType["DoubleTrapezoid"] = 3] = "DoubleTrapezoid";
     /**
-     * Rounded rectangle bar; the bar fills from left to right, determined by the {@link Bar.value}, similar to a standard progress bar.
+     * Rounded rectangle bar; the bar fills from left to right, determined by the `Bar.value`, similar to a standard progress bar.
      */
     BarSubType[BarSubType["Groove"] = 4] = "Groove";
 })(BarSubType || (BarSubType = {}));
+
+/**
+ * Defines the target of a request, i.e. whether the request should update the Stream Deck hardware, Stream Deck software (application), or both, when calling `setImage` and `setState`.
+ */
+var Target;
+(function (Target) {
+    /**
+     * Hardware and software should be updated as part of the request.
+     */
+    Target[Target["HardwareAndSoftware"] = 0] = "HardwareAndSoftware";
+    /**
+     * Hardware only should be updated as part of the request.
+     */
+    Target[Target["Hardware"] = 1] = "Hardware";
+    /**
+     * Software only should be updated as part of the request.
+     */
+    Target[Target["Software"] = 2] = "Software";
+})(Target || (Target = {}));
+
+/**
+ * Defines the type of argument supplied by Stream Deck.
+ */
+var RegistrationParameter;
+(function (RegistrationParameter) {
+    /**
+     * Identifies the argument that specifies the web socket port that Stream Deck is listening on.
+     */
+    RegistrationParameter["Port"] = "-port";
+    /**
+     * Identifies the argument that supplies information about the Stream Deck and the plugin.
+     */
+    RegistrationParameter["Info"] = "-info";
+    /**
+     * Identifies the argument that specifies the unique identifier that can be used when registering the plugin.
+     */
+    RegistrationParameter["PluginUUID"] = "-pluginUUID";
+    /**
+     * Identifies the argument that specifies the event to be sent to Stream Deck as part of the registration procedure.
+     */
+    RegistrationParameter["RegisterEvent"] = "-registerEvent";
+})(RegistrationParameter || (RegistrationParameter = {}));
 
 function getDefaultExportFromCjs (x) {
 	return x && x.__esModule && Object.prototype.hasOwnProperty.call(x, 'default') ? x['default'] : x;
@@ -158,6 +1028,11 @@ function requireBufferUtil () {
 	if (hasRequiredBufferUtil) return bufferUtil.exports;
 	hasRequiredBufferUtil = 1;
 
+	const { websocketMask, websocketUnmask } = require$$0;
+	const {
+	  types: { isAnyArrayBuffer }
+	} = require$$1;
+
 	const { EMPTY_BUFFER } = requireConstants();
 
 	const FastBuffer = Buffer[Symbol.species];
@@ -184,6 +1059,46 @@ function requireBufferUtil () {
 	  }
 
 	  if (offset < totalLength) {
+	    return new FastBuffer(target.buffer, target.byteOffset, offset);
+	  }
+
+	  return target;
+	}
+
+	/**
+	 * Merges an array of buffers into a new unpooled buffer.
+	 *
+	 * @param {Buffer[]} list The array of buffers to concat
+	 * @param {Number} totalLength The total length of buffers in the list
+	 * @return {Buffer} The resulting buffer
+	 * @public
+	 */
+	function concatSlow(list, totalLength) {
+	  if (list.length === 0) return EMPTY_BUFFER;
+	  if (list.length === 1) {
+	    const buf = list[0];
+
+	    if (buf.length === buf.buffer.byteLength) return buf;
+
+	    const target = Buffer.allocUnsafeSlow(buf.length);
+	    target.set(buf);
+	    return target;
+	  }
+
+	  const target = Buffer.allocUnsafeSlow(totalLength);
+	  let offset = 0;
+
+	  for (let i = 0; i < list.length; i++) {
+	    const buf = list[i];
+	    target.set(buf, offset);
+	    offset += buf.length;
+	  }
+
+	  if (offset < totalLength) {
+	    //
+	    // Guard against exposing uninitialized memory if `totalLength` is larger
+	    // than the actual data written. Normally unreachable.
+	    //
 	    return new FastBuffer(target.buffer, target.byteOffset, offset);
 	  }
 
@@ -249,7 +1164,7 @@ function requireBufferUtil () {
 
 	  let buf;
 
-	  if (data instanceof ArrayBuffer) {
+	  if (isAnyArrayBuffer(data)) {
 	    buf = new FastBuffer(data);
 	  } else if (ArrayBuffer.isView(data)) {
 	    buf = new FastBuffer(data.buffer, data.byteOffset, data.byteLength);
@@ -263,14 +1178,25 @@ function requireBufferUtil () {
 
 	bufferUtil.exports = {
 	  concat,
+	  concatSlow,
 	  mask: _mask,
 	  toArrayBuffer,
 	  toBuffer,
 	  unmask: _unmask
 	};
 
-	/* istanbul ignore else  */
-	if (!process.env.WS_NO_BUFFER_UTIL) {
+	/* istanbul ignore else */
+	if (websocketMask) {
+	  bufferUtil.exports.mask = function (source, mask, output, offset, length) {
+	    if (length < 24) _mask(source, mask, output, offset, length);
+	    else websocketMask(source, mask, output, offset, length);
+	  };
+
+	  bufferUtil.exports.unmask = function (buffer, mask) {
+	    if (buffer.length < 24) _unmask(buffer, mask);
+	    else websocketUnmask(buffer, mask);
+	  };
+	} else if (!process.env.WS_NO_BUFFER_UTIL) {
 	  try {
 	    const bufferUtil$1 = require('bufferutil');
 
@@ -360,11 +1286,11 @@ function requirePermessageDeflate () {
 	if (hasRequiredPermessageDeflate) return permessageDeflate;
 	hasRequiredPermessageDeflate = 1;
 
-	const zlib = require$$0;
+	const zlib = require$$0$1;
 
 	const bufferUtil = requireBufferUtil();
 	const Limiter = requireLimiter();
-	const { kStatusCode } = requireConstants();
+	const { kStatusCode, NOOP } = requireConstants();
 
 	const FastBuffer = Buffer[Symbol.species];
 	const TRAILER = Buffer.from([0x00, 0x00, 0xff, 0xff]);
@@ -372,7 +1298,7 @@ function requirePermessageDeflate () {
 	const kTotalLength = Symbol('total-length');
 	const kCallback = Symbol('callback');
 	const kBuffers = Symbol('buffers');
-	const kError = Symbol('error');
+	const windowBitsRegex = /^(?:[89]|1[0-5])$/;
 
 	//
 	// We limit zlib concurrency, which prevents severe memory fragmentation
@@ -468,7 +1394,7 @@ function requirePermessageDeflate () {
 	  /**
 	   * Accept an extension negotiation offer/response.
 	   *
-	   * @param {Array} configurations The extension negotiation offers/reponse
+	   * @param {Array} configurations The extension negotiation offers/response
 	   * @return {Object} Accepted configuration
 	   * @public
 	   */
@@ -527,7 +1453,9 @@ function requirePermessageDeflate () {
 	            (typeof opts.serverMaxWindowBits === 'number' &&
 	              opts.serverMaxWindowBits > params.server_max_window_bits))) ||
 	        (typeof opts.clientMaxWindowBits === 'number' &&
-	          !params.client_max_window_bits)
+	          (typeof params.client_max_window_bits === 'number'
+	            ? opts.clientMaxWindowBits > params.client_max_window_bits
+	            : !params.client_max_window_bits))
 	      ) {
 	        return false;
 	      }
@@ -568,13 +1496,25 @@ function requirePermessageDeflate () {
 	   * @private
 	   */
 	  acceptAsClient(response) {
+	    if (response.length > 1) {
+	      throw new Error('Multiple extension negotiation responses');
+	    }
+
 	    const params = response[0];
 
-	    if (
-	      this._options.clientNoContextTakeover === false &&
-	      params.client_no_context_takeover
-	    ) {
+	    if (!params.client_no_context_takeover) {
+	      if (this._options.clientNoContextTakeover) {
+	        params.client_no_context_takeover = true;
+	      }
+	    } else if (this._options.clientNoContextTakeover === false) {
 	      throw new Error('Unexpected parameter "client_no_context_takeover"');
+	    }
+
+	    if (
+	      this._options.serverNoContextTakeover &&
+	      !params.server_no_context_takeover
+	    ) {
+	      throw new Error('Missing parameter "server_no_context_takeover"');
 	    }
 
 	    if (!params.client_max_window_bits) {
@@ -591,13 +1531,21 @@ function requirePermessageDeflate () {
 	      );
 	    }
 
+	    if (
+	      typeof this._options.serverMaxWindowBits === 'number' &&
+	      (!params.server_max_window_bits ||
+	        params.server_max_window_bits > this._options.serverMaxWindowBits)
+	    ) {
+	      throw new Error('Missing or invalid parameter "server_max_window_bits"');
+	    }
+
 	    return params;
 	  }
 
 	  /**
 	   * Normalize parameters.
 	   *
-	   * @param {Array} configurations The extension negotiation offers/reponse
+	   * @param {Array} configurations The extension negotiation offers/response
 	   * @return {Array} The offers/response with normalized parameters
 	   * @private
 	   */
@@ -614,26 +1562,24 @@ function requirePermessageDeflate () {
 
 	        if (key === 'client_max_window_bits') {
 	          if (value !== true) {
-	            const num = +value;
-	            if (!Number.isInteger(num) || num < 8 || num > 15) {
+	            if (!windowBitsRegex.test(value)) {
 	              throw new TypeError(
 	                `Invalid value for parameter "${key}": ${value}`
 	              );
 	            }
-	            value = num;
+	            value = +value;
 	          } else if (!this._isServer) {
 	            throw new TypeError(
 	              `Invalid value for parameter "${key}": ${value}`
 	            );
 	          }
 	        } else if (key === 'server_max_window_bits') {
-	          const num = +value;
-	          if (!Number.isInteger(num) || num < 8 || num > 15) {
+	          if (!windowBitsRegex.test(value)) {
 	            throw new TypeError(
 	              `Invalid value for parameter "${key}": ${value}`
 	            );
 	          }
-	          value = num;
+	          value = +value;
 	        } else if (
 	          key === 'client_no_context_takeover' ||
 	          key === 'server_no_context_takeover'
@@ -723,19 +1669,28 @@ function requirePermessageDeflate () {
 	    if (fin) this._inflate.write(TRAILER);
 
 	    this._inflate.flush(() => {
-	      const err = this._inflate[kError];
-
-	      if (err) {
-	        this._inflate.close();
-	        this._inflate = null;
-	        callback(err);
+	      if (!this._inflate) {
+	        //
+	        // The inflate stream was closed because the max payload length was
+	        // exceeded.
+	        //
 	        return;
 	      }
 
-	      const data = bufferUtil.concat(
-	        this._inflate[kBuffers],
-	        this._inflate[kTotalLength]
-	      );
+	      //
+	      // The decompressed payload of non final fragments is copied into
+	      // standalone, unpooled buffers to prevent unnecessary memory from being
+	      // retained. As an example consider a fragment payload that is a complete
+	      // raw deflate stream with BFINAL set, followed by one extra byte as in
+	      // https://github.com/websockets/ws/pull/1840#issuecomment-791581713.
+	      // Assume that once decompressed, the result is a small buffer. That
+	      // buffer is a view into the inflate stream output buffer that is retained
+	      // for the lifetime of the view. Because the inflate stream closes
+	      // automatically afterward, repeated payloads like this allocate new
+	      // inflate streams and output buffers each time and pin them as well.
+	      //
+	      const concat = fin ? bufferUtil.concat : bufferUtil.concatSlow;
+	      const data = concat(this._inflate[kBuffers], this._inflate[kTotalLength]);
 
 	      if (this._inflate._readableState.endEmitted) {
 	        this._inflate.close();
@@ -850,19 +1805,18 @@ function requirePermessageDeflate () {
 	    return;
 	  }
 
-	  this[kError] = new RangeError('Max payload size exceeded');
-	  this[kError].code = 'WS_ERR_UNSUPPORTED_MESSAGE_LENGTH';
-	  this[kError][kStatusCode] = 1009;
 	  this.removeListener('data', inflateOnData);
+	  this.removeListener('error', inflateOnError);
+	  this.on('error', NOOP);
 
-	  //
-	  // The choice to employ `zlib.reset()` over `zlib.close()` is dictated by the
-	  // fact that in Node.js versions prior to 13.10.0, the callback for
-	  // `zlib.flush()` is not called if `zlib.close()` is used. Utilizing
-	  // `zlib.reset()` ensures that either the callback is invoked or an error is
-	  // emitted.
-	  //
-	  this.reset();
+	  this.close();
+	  this[kPerMessageDeflate]._inflate = null;
+
+	  const err = new RangeError('Max payload size exceeded');
+	  err.code = 'WS_ERR_UNSUPPORTED_MESSAGE_LENGTH';
+	  err[kStatusCode] = 1009;
+
+	  this[kCallback](err);
 	}
 
 	/**
@@ -878,11 +1832,6 @@ function requirePermessageDeflate () {
 	  //
 	  this[kPerMessageDeflate]._inflate = null;
 
-	  if (this[kError]) {
-	    this[kCallback](this[kError]);
-	    return;
-	  }
-
 	  err[kStatusCode] = 1007;
 	  this[kCallback](err);
 	}
@@ -897,7 +1846,7 @@ function requireValidation () {
 	if (hasRequiredValidation) return validation.exports;
 	hasRequiredValidation = 1;
 
-	const { isUtf8 } = require$$0$1;
+	const { isUtf8 } = require$$0$2;
 
 	const { hasBlob } = requireConstants();
 
@@ -1032,11 +1981,12 @@ function requireValidation () {
 	  tokenChars
 	};
 
+	/* istanbul ignore else */
 	if (isUtf8) {
 	  validation.exports.isValidUTF8 = function (buf) {
 	    return buf.length < 24 ? _isValidUTF8(buf) : isUtf8(buf);
 	  };
-	} /* istanbul ignore else  */ else if (!process.env.WS_NO_UTF_8_VALIDATE) {
+	} else if (!process.env.WS_NO_UTF_8_VALIDATE) {
 	  try {
 	    const isValidUTF8 = require('utf-8-validate');
 
@@ -1057,7 +2007,7 @@ function requireReceiver () {
 	if (hasRequiredReceiver) return receiver;
 	hasRequiredReceiver = 1;
 
-	const { Writable } = require$$0$2;
+	const { Writable } = require$$0$3;
 
 	const PerMessageDeflate = requirePermessageDeflate();
 	const {
@@ -1123,6 +2073,7 @@ function requireReceiver () {
 
 	    this._bufferedBytes = 0;
 	    this._buffers = [];
+	    this._headIndex = 0;
 
 	    this._compressed = false;
 	    this._payloadLength = 0;
@@ -1134,6 +2085,7 @@ function requireReceiver () {
 
 	    this._totalPayloadLength = 0;
 	    this._messageLength = 0;
+	    this._numFragments = 0;
 	    this._fragments = [];
 
 	    this._errored = false;
@@ -1150,7 +2102,10 @@ function requireReceiver () {
 	   * @private
 	   */
 	  _write(chunk, encoding, cb) {
-	    if (this._opcode === 0x08 && this._state == GET_INFO) return cb();
+	    if (this._errored || (this._opcode === 0x08 && this._state === GET_INFO)) {
+	      cb();
+	      return;
+	    }
 
 	    if (
 	      this._maxBufferedChunks > 0 &&
@@ -1183,30 +2138,64 @@ function requireReceiver () {
 	  consume(n) {
 	    this._bufferedBytes -= n;
 
-	    if (n === this._buffers[0].length) return this._buffers.shift();
+	    const head = this._buffers[this._headIndex];
 
-	    if (n < this._buffers[0].length) {
-	      const buf = this._buffers[0];
-	      this._buffers[0] = new FastBuffer(
-	        buf.buffer,
-	        buf.byteOffset + n,
-	        buf.length - n
-	      );
+	    if (n === head.length) {
+	      this._headIndex++;
 
-	      return new FastBuffer(buf.buffer, buf.byteOffset, n);
+	      if (
+	        !this._fin &&
+	        !this._compressed &&
+	        this._state === GET_DATA &&
+	        head.length !== head.buffer.byteLength
+	      ) {
+	        //
+	        // The payload of non-final fragments is copied into unpooled buffers to
+	        // not retain the whole underlying backing `ArrayBuffer` until the
+	        // message is complete.
+	        //
+	        const dst = Buffer.allocUnsafeSlow(n);
+	        dst.set(head);
+	        return dst;
+	      }
+
+	      return head;
 	    }
 
-	    const dst = Buffer.allocUnsafe(n);
+	    if (n < head.length) {
+	      this._buffers[this._headIndex] = new FastBuffer(
+	        head.buffer,
+	        head.byteOffset + n,
+	        head.length - n
+	      );
+
+	      if (!this._fin && !this._compressed && this._state === GET_DATA) {
+	        const dst = Buffer.allocUnsafeSlow(n);
+	        dst.set(new Uint8Array(head.buffer, head.byteOffset, n));
+	        return dst;
+	      }
+
+	      return new FastBuffer(head.buffer, head.byteOffset, n);
+	    }
+
+	    let dst;
+
+	    if (!this._fin && !this._compressed && this._state === GET_DATA) {
+	      dst = Buffer.allocUnsafeSlow(n);
+	    } else {
+	      dst = Buffer.allocUnsafe(n);
+	    }
 
 	    do {
-	      const buf = this._buffers[0];
+	      const buf = this._buffers[this._headIndex];
 	      const offset = dst.length - n;
 
 	      if (n >= buf.length) {
-	        dst.set(this._buffers.shift(), offset);
+	        dst.set(buf, offset);
+	        this._headIndex++;
 	      } else {
 	        dst.set(new Uint8Array(buf.buffer, buf.byteOffset, n), offset);
-	        this._buffers[0] = new FastBuffer(
+	        this._buffers[this._headIndex] = new FastBuffer(
 	          buf.buffer,
 	          buf.byteOffset + n,
 	          buf.length - n
@@ -1217,6 +2206,18 @@ function requireReceiver () {
 	    } while (n > 0);
 
 	    return dst;
+	  }
+
+	  /**
+	   * Flushes already consumed buffers.
+	   *
+	   * @private
+	   */
+	  flushConsumedBuffers() {
+	    if (this._headIndex === 0) return;
+
+	    this._buffers.splice(0, this._headIndex);
+	    this._headIndex = 0;
 	  }
 
 	  /**
@@ -1247,11 +2248,13 @@ function requireReceiver () {
 	          break;
 	        case INFLATING:
 	        case DEFER_EVENT:
+	          this.flushConsumedBuffers();
 	          this._loop = false;
 	          return;
 	      }
 	    } while (this._loop);
 
+	    this.flushConsumedBuffers();
 	    if (!this._errored) cb();
 	  }
 
@@ -1267,7 +2270,23 @@ function requireReceiver () {
 	      return;
 	    }
 
-	    const buf = this.consume(2);
+	    let buf = this._buffers[this._headIndex];
+
+	    if (buf.length > 2) {
+	      //
+	      // Only advance `this._buffers[this._headIndex]` by 2 bytes. The first 2
+	      // bytes can be read directly from `buf` without allocating another buffer
+	      // via `this.consume(2)`.
+	      //
+	      this._bufferedBytes -= 2;
+	      this._buffers[this._headIndex] = new FastBuffer(
+	        buf.buffer,
+	        buf.byteOffset + 2,
+	        buf.length - 2
+	      );
+	    } else {
+	      buf = this.consume(2);
+	    }
 
 	    if ((buf[0] & 0x30) !== 0x00) {
 	      const error = this.createError(
@@ -1552,8 +2571,29 @@ function requireReceiver () {
 	      }
 	    }
 
+	    //
+	    // The mask is a view into the buffer the stream delivered, which is commonly
+	    // 64 KiB, and it is not needed once the payload above has been unmasked.
+	    // Leaving it set would pin that whole buffer until the next frame arrives,
+	    // which on an idle connection can be indefinitely.
+	    //
+	    this._mask = undefined;
+
 	    if (this._opcode > 0x07) {
 	      this.controlMessage(data, cb);
+	      return;
+	    }
+
+	    if (this._maxFragments > 0 && ++this._numFragments > this._maxFragments) {
+	      const error = this.createError(
+	        RangeError,
+	        'Too many message fragments',
+	        false,
+	        1008,
+	        'WS_ERR_TOO_MANY_BUFFERED_PARTS'
+	      );
+
+	      cb(error);
 	      return;
 	    }
 
@@ -1564,22 +2604,6 @@ function requireReceiver () {
 	    }
 
 	    if (data.length) {
-	      if (
-	        this._maxFragments > 0 &&
-	        this._fragments.length >= this._maxFragments
-	      ) {
-	        const error = this.createError(
-	          RangeError,
-	          'Too many message fragments',
-	          false,
-	          1008,
-	          'WS_ERR_TOO_MANY_BUFFERED_PARTS'
-	        );
-
-	        cb(error);
-	        return;
-	      }
-
 	      //
 	      // This message is not compressed so its length is the sum of the payload
 	      // length of all fragments.
@@ -1619,22 +2643,6 @@ function requireReceiver () {
 	          return;
 	        }
 
-	        if (
-	          this._maxFragments > 0 &&
-	          this._fragments.length >= this._maxFragments
-	        ) {
-	          const error = this.createError(
-	            RangeError,
-	            'Too many message fragments',
-	            false,
-	            1008,
-	            'WS_ERR_TOO_MANY_BUFFERED_PARTS'
-	          );
-
-	          cb(error);
-	          return;
-	        }
-
 	        this._fragments.push(buf);
 	      }
 
@@ -1661,6 +2669,7 @@ function requireReceiver () {
 	    this._totalPayloadLength = 0;
 	    this._messageLength = 0;
 	    this._fragmented = 0;
+	    this._numFragments = 0;
 	    this._fragments = [];
 
 	    if (this._opcode === 2) {
@@ -1827,11 +2836,11 @@ function requireSender () {
 	if (hasRequiredSender) return sender;
 	hasRequiredSender = 1;
 
-	const { Duplex } = require$$0$2;
-	const { randomFillSync } = require$$1;
+	const { Duplex } = require$$0$3;
+	const { randomFillSync } = require$$1$1;
 	const {
 	  types: { isUint8Array }
-	} = require$$2;
+	} = require$$1;
 
 	const PerMessageDeflate = requirePermessageDeflate();
 	const { EMPTY_BUFFER, kWebSocket, NOOP } = requireConstants();
@@ -1978,7 +2987,9 @@ function requireSender () {
 	      target.writeUIntBE(dataLength, 4, 6);
 	    }
 
-	    if (!options.mask) return [target, data];
+	    if (!options.mask) {
+	      return dataLength ? [target, data] : [target];
+	    }
 
 	    target[1] |= 0x80;
 	    target[offset - 4] = mask[0];
@@ -1986,6 +2997,7 @@ function requireSender () {
 	    target[offset - 2] = mask[2];
 	    target[offset - 1] = mask[3];
 
+	    if (!dataLength) return [target];
 	    if (skipMasking) return [target, data];
 
 	    if (merge) {
@@ -2953,14 +3965,15 @@ function requireWebsocket () {
 	if (hasRequiredWebsocket) return websocket;
 	hasRequiredWebsocket = 1;
 
-	const EventEmitter = require$$0$3;
-	const https = require$$1$1;
-	const http = require$$2$1;
+	const EventEmitter = require$$0$4;
+	const https = require$$1$2;
+	const http = require$$0;
 	const net = require$$3;
-	const tls = require$$4;
-	const { randomBytes, createHash } = require$$1;
-	const { Duplex, Readable } = require$$0$2;
-	const { URL } = require$$7;
+	const querystring = require$$4;
+	const tls = require$$5;
+	const { randomBytes, createHash } = require$$1$1;
+	const { Duplex, Readable } = require$$0$3;
+	const { URL } = require$$8;
 
 	const PerMessageDeflate = requirePermessageDeflate();
 	const Receiver = requireReceiver();
@@ -3026,22 +4039,42 @@ function requireWebsocket () {
 	      this._redirects = 0;
 
 	      if (protocols === undefined) {
-	        protocols = [];
+	        if (!options || options.protocols === undefined) {
+	          protocols = [];
+	        } else if (Array.isArray(options.protocols)) {
+	          protocols = options.protocols;
+	        } else {
+	          protocols = [options.protocols];
+	        }
 	      } else if (!Array.isArray(protocols)) {
 	        if (typeof protocols === 'object' && protocols !== null) {
 	          options = protocols;
-	          protocols = [];
+
+	          if (options.protocols === undefined) {
+	            protocols = [];
+	          } else if (Array.isArray(options.protocols)) {
+	            protocols = options.protocols;
+	          } else {
+	            protocols = [options.protocols];
+	          }
 	        } else {
 	          protocols = [protocols];
 	        }
 	      }
 
-	      initAsClient(this, address, protocols, options);
+	      options = initAsClient(this, address, protocols, options);
 	    } else {
-	      this._autoPong = options.autoPong;
-	      this._closeTimeout = options.closeTimeout;
 	      this._isServer = true;
 	    }
+
+	    if (options.autoPong) {
+	      this._autoPong = true;
+	      this._autoPongComplete = () => autoPongComplete(this);
+	      this._pendingAutoPongs = 0;
+	      this._maxPendingAutoPongs = options.maxPendingAutoPongs | 0;
+	    }
+
+	    this._closeTimeout = options.closeTimeout;
 	  }
 
 	  /**
@@ -3269,7 +4302,6 @@ function requireWebsocket () {
 	      return;
 	    }
 
-	    this._readyState = WebSocket.CLOSING;
 	    this._sender.close(code, data, !this._isServer, (err) => {
 	      //
 	      // This error is handled by the `'error'` listener on the socket. We only
@@ -3287,6 +4319,7 @@ function requireWebsocket () {
 	      }
 	    });
 
+	    this._readyState = WebSocket.CLOSING;
 	    setCloseTimer(this);
 	  }
 
@@ -3597,12 +4630,14 @@ function requireWebsocket () {
 	 *     masking key
 	 * @param {Number} [options.handshakeTimeout] Timeout in milliseconds for the
 	 *     handshake request
-	 * @param {Number} [options.maxBufferedChunks=1048576] The maximum number of
+	 * @param {Number} [options.maxBufferedChunks=262144] The maximum number of
 	 *     buffered data chunks
-	 * @param {Number} [options.maxFragments=131072] The maximum number of message
+	 * @param {Number} [options.maxFragments=16384] The maximum number of message
 	 *     fragments
 	 * @param {Number} [options.maxPayload=104857600] The maximum allowed message
 	 *     size
+	 * @param {Number} [options.maxPendingAutoPongs=60] The maximum number of
+	 *     pending automatic pongs
 	 * @param {Number} [options.maxRedirects=10] The maximum number of redirects
 	 *     allowed
 	 * @param {String} [options.origin] Value of the `Origin` or
@@ -3613,6 +4648,7 @@ function requireWebsocket () {
 	 *     `Sec-WebSocket-Version` header
 	 * @param {Boolean} [options.skipUTF8Validation=false] Specifies whether or
 	 *     not to skip UTF-8 validation for text and close messages
+	 * @return {Object} The resolved options object used for initialization
 	 * @private
 	 */
 	function initAsClient(websocket, address, protocols, options) {
@@ -3621,9 +4657,10 @@ function requireWebsocket () {
 	    autoPong: true,
 	    closeTimeout: CLOSE_TIMEOUT,
 	    protocolVersion: protocolVersions[1],
-	    maxBufferedChunks: 1024 * 1024,
-	    maxFragments: 128 * 1024,
+	    maxBufferedChunks: 256 * 1024,
+	    maxFragments: 16 * 1024,
 	    maxPayload: 100 * 1024 * 1024,
+	    maxPendingAutoPongs: 60,
 	    skipUTF8Validation: false,
 	    perMessageDeflate: true,
 	    followRedirects: false,
@@ -3632,15 +4669,13 @@ function requireWebsocket () {
 	    socketPath: undefined,
 	    hostname: undefined,
 	    protocol: undefined,
+	    protocols: undefined,
 	    timeout: undefined,
 	    method: 'GET',
 	    host: undefined,
 	    path: undefined,
 	    port: undefined
 	  };
-
-	  websocket._autoPong = opts.autoPong;
-	  websocket._closeTimeout = opts.closeTimeout;
 
 	  if (!protocolVersions.includes(opts.protocolVersion)) {
 	    throw new RangeError(
@@ -3661,10 +4696,9 @@ function requireWebsocket () {
 	    }
 	  }
 
-	  if (parsedUrl.protocol === 'http:') {
-	    parsedUrl.protocol = 'ws:';
-	  } else if (parsedUrl.protocol === 'https:') {
-	    parsedUrl.protocol = 'wss:';
+	  if (parsedUrl.protocol === 'http:' || parsedUrl.protocol === 'https:') {
+	    parsedUrl = new URL(parsedUrl);
+	    parsedUrl.protocol = parsedUrl.protocol === 'http:' ? 'ws:' : 'wss:';
 	  }
 
 	  websocket._url = parsedUrl.href;
@@ -3752,14 +4786,22 @@ function requireWebsocket () {
 	    }
 	  }
 	  if (parsedUrl.username || parsedUrl.password) {
-	    opts.auth = `${parsedUrl.username}:${parsedUrl.password}`;
+	    const username = querystring.unescape(parsedUrl.username);
+	    const password = querystring.unescape(parsedUrl.password);
+
+	    opts.auth = `${username}:${password}`;
 	  }
 
 	  if (isIpcUrl) {
-	    const parts = opts.path.split(':');
+	    const i = opts.path.indexOf(':');
 
-	    opts.socketPath = parts[0];
-	    opts.path = parts[1];
+	    if (i === -1) {
+	      opts.socketPath = opts.path;
+	      opts.path = '';
+	    } else {
+	      opts.socketPath = opts.path.slice(0, i);
+	      opts.path = opts.path.slice(i + 1);
+	    }
 	  }
 
 	  let req;
@@ -3818,7 +4860,19 @@ function requireWebsocket () {
 	        'Basic ' + Buffer.from(opts.auth).toString('base64');
 	    }
 
-	    req = websocket._req = request(opts);
+	    try {
+	      req = websocket._req = request(opts);
+	    } catch (err) {
+	      if (websocket._redirects === 0) throw err;
+
+	      //
+	      // The request is created in a listener of the `'response'` event when
+	      // following a redirect. Emit the error instead of throwing it as it could
+	      // not be caught otherwise.
+	      //
+	      emitErrorAndClose(websocket, err);
+	      return;
+	    }
 
 	    if (websocket._redirects) {
 	      //
@@ -3849,7 +4903,19 @@ function requireWebsocket () {
 	    emitErrorAndClose(websocket, err);
 	  });
 
+	  req.on('information', (info) => {
+	    if (req[kAborted]) return;
+
+	    abortHandshake(
+	      websocket,
+	      req,
+	      `Unexpected server response: ${info.statusCode}`
+	    );
+	  });
+
 	  req.on('response', (res) => {
+	    if (req[kAborted]) return;
+
 	    const location = res.headers.location;
 	    const statusCode = res.statusCode;
 
@@ -3887,6 +4953,8 @@ function requireWebsocket () {
 	  });
 
 	  req.on('upgrade', (res, socket, head) => {
+	    if (req[kAborted]) return;
+
 	    websocket.emit('upgrade', res);
 
 	    //
@@ -3992,13 +5060,15 @@ function requireWebsocket () {
 	  } else {
 	    req.end();
 	  }
+
+	  return opts;
 	}
 
 	/**
 	 * Emit the `'error'` and `'close'` events.
 	 *
 	 * @param {WebSocket} websocket The WebSocket instance
-	 * @param {Error} The error to emit
+	 * @param {Error} err The error to emit
 	 * @private
 	 */
 	function emitErrorAndClose(websocket, err) {
@@ -4120,8 +5190,19 @@ function requireWebsocket () {
 	  const websocket = this[kWebSocket];
 
 	  websocket._closeFrameReceived = true;
-	  websocket._closeMessage = reason;
 	  websocket._closeCode = code;
+
+	  //
+	  // The reason is a view into the buffer the socket delivered. Copy it so that
+	  // the `WebSocket` does not keep that buffer alive. The copy is not pooled
+	  // because a pooled one would keep the pool alive in the same way.
+	  //
+	  if (reason.length === 0) {
+	    websocket._closeMessage = EMPTY_BUFFER;
+	  } else {
+	    websocket._closeMessage = Buffer.allocUnsafeSlow(reason.length);
+	    websocket._closeMessage.set(reason);
+	  }
 
 	  if (websocket._socket[kWebSocket] === undefined) return;
 
@@ -4199,8 +5280,29 @@ function requireWebsocket () {
 	function receiverOnPing(data) {
 	  const websocket = this[kWebSocket];
 
-	  if (websocket._autoPong) websocket.pong(data, !this._isServer, NOOP);
+	  if (websocket._autoPong && websocket.readyState === WebSocket.OPEN) {
+	    if (
+	      websocket._maxPendingAutoPongs > 0 &&
+	      websocket._pendingAutoPongs >= websocket._maxPendingAutoPongs
+	    ) {
+	      websocket.terminate();
+	    } else {
+	      websocket._pendingAutoPongs++;
+	      websocket.pong(data, !this._isServer, websocket._autoPongComplete);
+	    }
+	  }
+
 	  websocket.emit('ping', data);
+	}
+
+	/**
+	 * The callback for automatic pong responses.
+	 *
+	 * @param {WebSocket} websocket The WebSocket instance
+	 * @private
+	 */
+	function autoPongComplete(websocket) {
+	  websocket._pendingAutoPongs--;
 	}
 
 	/**
@@ -4226,7 +5328,7 @@ function requireWebsocket () {
 	/**
 	 * The `Sender` error event handler.
 	 *
-	 * @param {Error} The error
+	 * @param {Error} err The error
 	 * @private
 	 */
 	function senderOnError(err) {
@@ -4369,7 +5471,7 @@ function requireStream () {
 	hasRequiredStream = 1;
 
 	requireWebsocket();
-	const { Duplex } = require$$0$2;
+	const { Duplex } = require$$0$3;
 
 	/**
 	 * Emits the `'close'` event on a stream.
@@ -4623,10 +5725,10 @@ function requireWebsocketServer () {
 	if (hasRequiredWebsocketServer) return websocketServer;
 	hasRequiredWebsocketServer = 1;
 
-	const EventEmitter = require$$0$3;
-	const http = require$$2$1;
-	const { Duplex } = require$$0$2;
-	const { createHash } = require$$1;
+	const EventEmitter = require$$0$4;
+	const http = require$$0;
+	const { Duplex } = require$$0$3;
+	const { createHash } = require$$1$1;
 
 	const extension = requireExtension();
 	const PerMessageDeflate = requirePermessageDeflate();
@@ -4664,12 +5766,14 @@ function requireWebsocketServer () {
 	   *     called
 	   * @param {Function} [options.handleProtocols] A hook to handle protocols
 	   * @param {String} [options.host] The hostname where to bind the server
-	   * @param {Number} [options.maxBufferedChunks=1048576] The maximum number of
+	   * @param {Number} [options.maxBufferedChunks=262144] The maximum number of
 	   *     buffered data chunks
-	   * @param {Number} [options.maxFragments=131072] The maximum number of message
+	   * @param {Number} [options.maxFragments=16384] The maximum number of message
 	   *     fragments
 	   * @param {Number} [options.maxPayload=104857600] The maximum allowed message
 	   *     size
+	   * @param {Number} [options.maxPendingAutoPongs=60] The maximum number of
+	   *     pending automatic pongs
 	   * @param {Boolean} [options.noServer=false] Enable no server mode
 	   * @param {String} [options.path] Accept only connections matching this path
 	   * @param {(Boolean|Object)} [options.perMessageDeflate=false] Enable/disable
@@ -4690,9 +5794,10 @@ function requireWebsocketServer () {
 	    options = {
 	      allowSynchronousEvents: true,
 	      autoPong: true,
-	      maxBufferedChunks: 1024 * 1024,
-	      maxFragments: 128 * 1024,
+	      maxBufferedChunks: 256 * 1024,
+	      maxFragments: 16 * 1024,
 	      maxPayload: 100 * 1024 * 1024,
+	      maxPendingAutoPongs: 60,
 	      skipUTF8Validation: false,
 	      perMessageDeflate: false,
 	      handleProtocols: null,
@@ -4725,8 +5830,10 @@ function requireWebsocketServer () {
 	        const body = http.STATUS_CODES[426];
 
 	        res.writeHead(426, {
+	          Connection: 'Upgrade',
 	          'Content-Length': body.length,
-	          'Content-Type': 'text/plain'
+	          'Content-Type': 'text/plain',
+	          Upgrade: 'websocket'
 	        });
 	        res.end(body);
 	      });
@@ -4867,11 +5974,13 @@ function requireWebsocketServer () {
 
 	    const key = req.headers['sec-websocket-key'];
 	    const upgrade = req.headers.upgrade;
-	    const version = +req.headers['sec-websocket-version'];
+	    const version = req.headers['sec-websocket-version'];
 
 	    if (req.method !== 'GET') {
 	      const message = 'Invalid HTTP method';
-	      abortHandshakeOrEmitwsClientError(this, req, socket, 405, message);
+	      abortHandshakeOrEmitwsClientError(this, req, socket, 405, message, {
+	        Allow: 'GET'
+	      });
 	      return;
 	    }
 
@@ -4887,7 +5996,7 @@ function requireWebsocketServer () {
 	      return;
 	    }
 
-	    if (version !== 13 && version !== 8) {
+	    if (version !== '13' && version !== '8') {
 	      const message = 'Missing or invalid Sec-WebSocket-Version header';
 	      abortHandshakeOrEmitwsClientError(this, req, socket, 400, message, {
 	        'Sec-WebSocket-Version': '13, 8'
@@ -4947,7 +6056,7 @@ function requireWebsocketServer () {
 	    if (this.options.verifyClient) {
 	      const info = {
 	        origin:
-	          req.headers[`${version === 8 ? 'sec-websocket-origin' : 'origin'}`],
+	          req.headers[`${version === '8' ? 'sec-websocket-origin' : 'origin'}`],
 	        secure: !!(req.socket.authorized || req.socket.encrypted),
 	        req
 	      };
@@ -5186,1044 +6295,6 @@ function requireWebsocketServer () {
 
 requireWebsocketServer();
 
-/**!
- * @author Elgato
- * @module elgato/streamdeck
- * @license MIT
- * @copyright Copyright (c) Corsair Memory Inc.
- */
-
-/**
- * Languages supported by Stream Deck.
- */
-const supportedLanguages = ["de", "en", "es", "fr", "ja", "ko", "zh_CN", "zh_TW"];
-
-/**
- * Defines the type of argument supplied by Stream Deck.
- */
-var RegistrationParameter;
-(function (RegistrationParameter) {
-    /**
-     * Identifies the argument that specifies the web socket port that Stream Deck is listening on.
-     */
-    RegistrationParameter["Port"] = "-port";
-    /**
-     * Identifies the argument that supplies information about the Stream Deck and the plugin.
-     */
-    RegistrationParameter["Info"] = "-info";
-    /**
-     * Identifies the argument that specifies the unique identifier that can be used when registering the plugin.
-     */
-    RegistrationParameter["PluginUUID"] = "-pluginUUID";
-    /**
-     * Identifies the argument that specifies the event to be sent to Stream Deck as part of the registration procedure.
-     */
-    RegistrationParameter["RegisterEvent"] = "-registerEvent";
-})(RegistrationParameter || (RegistrationParameter = {}));
-
-/**
- * Defines the target of a request, i.e. whether the request should update the Stream Deck hardware, Stream Deck software (application), or both, when calling `setImage` and `setState`.
- */
-var Target;
-(function (Target) {
-    /**
-     * Hardware and software should be updated as part of the request.
-     */
-    Target[Target["HardwareAndSoftware"] = 0] = "HardwareAndSoftware";
-    /**
-     * Hardware only should be updated as part of the request.
-     */
-    Target[Target["Hardware"] = 1] = "Hardware";
-    /**
-     * Software only should be updated as part of the request.
-     */
-    Target[Target["Software"] = 2] = "Software";
-})(Target || (Target = {}));
-
-/**
- * Prevents the modification of existing property attributes and values on the value, and all of its child properties, and prevents the addition of new properties.
- * @param value Value to freeze.
- */
-function freeze(value) {
-    if (value !== undefined && value !== null && typeof value === "object" && !Object.isFrozen(value)) {
-        Object.freeze(value);
-        Object.values(value).forEach(freeze);
-    }
-}
-/**
- * Gets the value at the specified {@link path}.
- * @param path Path to the property to get.
- * @param source Source object that is being read from.
- * @returns Value of the property.
- */
-function get(path, source) {
-    const props = path.split(".");
-    return props.reduce((obj, prop) => obj && obj[prop], source);
-}
-
-/**
- * Internalization provider, responsible for managing localizations and translating resources.
- */
-class I18nProvider {
-    language;
-    readTranslations;
-    /**
-     * Default language to be used when a resource does not exist for the desired language.
-     */
-    static DEFAULT_LANGUAGE = "en";
-    /**
-     * Map of localized resources, indexed by their language.
-     */
-    _translations = new Map();
-    /**
-     * Initializes a new instance of the {@link I18nProvider} class.
-     * @param language The default language to be used when retrieving translations for a given key.
-     * @param readTranslations Function responsible for loading translations.
-     */
-    constructor(language, readTranslations) {
-        this.language = language;
-        this.readTranslations = readTranslations;
-    }
-    /**
-     * Translates the specified {@link key}, as defined within the resources for the {@link language}. When the key is not found, the default language is checked.
-     *
-     * Alias of `I18nProvider.translate(string, Language)`
-     * @param key Key of the translation.
-     * @param language Optional language to get the translation for; otherwise the default language.
-     * @returns The translation; otherwise the key.
-     */
-    t(key, language = this.language) {
-        return this.translate(key, language);
-    }
-    /**
-     * Translates the specified {@link key}, as defined within the resources for the {@link language}. When the key is not found, the default language is checked.
-     * @param key Key of the translation.
-     * @param language Optional language to get the translation for; otherwise the default language.
-     * @returns The translation; otherwise the key.
-     */
-    translate(key, language = this.language) {
-        // When the language and default are the same, only check the language.
-        if (language === I18nProvider.DEFAULT_LANGUAGE) {
-            return get(key, this.getTranslations(language))?.toString() || key;
-        }
-        // Otherwise check the language and default.
-        return (get(key, this.getTranslations(language))?.toString() ||
-            get(key, this.getTranslations(I18nProvider.DEFAULT_LANGUAGE))?.toString() ||
-            key);
-    }
-    /**
-     * Gets the translations for the specified language.
-     * @param language Language whose translations are being retrieved.
-     * @returns The translations, otherwise `null`.
-     */
-    getTranslations(language) {
-        let translations = this._translations.get(language);
-        if (translations === undefined) {
-            translations = supportedLanguages.includes(language) ? this.readTranslations(language) : null;
-            freeze(translations);
-            this._translations.set(language, translations);
-        }
-        return translations;
-    }
-}
-/**
- * Parses the localizations from the specified contents, or throws a `TypeError` when unsuccessful.
- * @param contents Contents that represent the stringified JSON containing the localizations.
- * @returns The localizations; otherwise a `TypeError`.
- */
-function parseLocalizations(contents) {
-    const json = JSON.parse(contents);
-    if (json !== undefined && json !== null && typeof json === "object" && "Localization" in json) {
-        return json["Localization"];
-    }
-    throw new TypeError(`Translations must be a JSON object nested under a property named "Localization"`);
-}
-
-/**
- * Levels of logging.
- */
-var LogLevel;
-(function (LogLevel) {
-    /**
-     * Error message used to indicate an error was thrown, or something critically went wrong.
-     */
-    LogLevel[LogLevel["ERROR"] = 0] = "ERROR";
-    /**
-     * Warning message used to indicate something went wrong, but the application is able to recover.
-     */
-    LogLevel[LogLevel["WARN"] = 1] = "WARN";
-    /**
-     * Information message for general usage.
-     */
-    LogLevel[LogLevel["INFO"] = 2] = "INFO";
-    /**
-     * Debug message used to detail information useful for profiling the applications runtime.
-     */
-    LogLevel[LogLevel["DEBUG"] = 3] = "DEBUG";
-    /**
-     * Trace message used to monitor low-level information such as method calls, performance tracking, etc.
-     */
-    LogLevel[LogLevel["TRACE"] = 4] = "TRACE";
-})(LogLevel || (LogLevel = {}));
-
-/**
- * Provides a {@link LogTarget} that logs to the console.
- */
-class ConsoleTarget {
-    /**
-     * @inheritdoc
-     */
-    write(entry) {
-        switch (entry.level) {
-            case LogLevel.ERROR:
-                console.error(...entry.data);
-                break;
-            case LogLevel.WARN:
-                console.warn(...entry.data);
-                break;
-            default:
-                console.log(...entry.data);
-        }
-    }
-}
-
-// Remove any dependencies on node.
-const EOL = "\n";
-/**
- * Creates a new string log entry formatter.
- * @param opts Options that defines the type for the formatter.
- * @returns The string {@link LogEntryFormatter}.
- */
-function stringFormatter(opts) {
-    {
-        return (entry) => {
-            const { data, level, scope } = entry;
-            let prefix = `${new Date().toISOString()} ${LogLevel[level].padEnd(5)} `;
-            if (scope) {
-                prefix += `${scope}: `;
-            }
-            return `${prefix}${reduce(data)}`;
-        };
-    }
-}
-/**
- * Stringifies the provided data parameters that make up the log entry.
- * @param data Data parameters.
- * @returns The data represented as a single `string`.
- */
-function reduce(data) {
-    let result = "";
-    let previousWasError = false;
-    for (const value of data) {
-        // When the value is an error, write the stack.
-        if (typeof value === "object" && value instanceof Error) {
-            result += `${EOL}${value.stack}`;
-            previousWasError = true;
-            continue;
-        }
-        // When the previous was an error, write a new line.
-        if (previousWasError) {
-            result += EOL;
-            previousWasError = false;
-        }
-        result += typeof value === "object" ? JSON.stringify(value) : value;
-        result += " ";
-    }
-    return result.trimEnd();
-}
-
-/**
- * Logger capable of forwarding messages to a {@link LogTarget}.
- */
-class Logger {
-    /**
-     * Backing field for the {@link Logger.level}.
-     */
-    _level;
-    /**
-     * Options that define the loggers behavior.
-     */
-    options;
-    /**
-     * Scope associated with this {@link Logger}.
-     */
-    scope;
-    /**
-     * Initializes a new instance of the {@link Logger} class.
-     * @param opts Options that define the loggers behavior.
-     */
-    constructor(opts) {
-        this.options = { minimumLevel: LogLevel.TRACE, ...opts };
-        this.scope = this.options.scope === undefined || this.options.scope.trim() === "" ? "" : this.options.scope;
-        if (typeof this.options.level !== "function") {
-            this.setLevel(this.options.level);
-        }
-    }
-    /**
-     * Gets the {@link LogLevel}.
-     * @returns The {@link LogLevel}.
-     */
-    get level() {
-        if (this._level !== undefined) {
-            return this._level;
-        }
-        return typeof this.options.level === "function" ? this.options.level() : this.options.level;
-    }
-    /**
-     * Creates a scoped logger with the given {@link scope}; logs created by scoped-loggers include their scope to enable their source to be easily identified.
-     * @param scope Value that represents the scope of the new logger.
-     * @returns The scoped logger, or this instance when {@link scope} is not defined.
-     */
-    createScope(scope) {
-        scope = scope.trim();
-        if (scope === "") {
-            return this;
-        }
-        return new Logger({
-            ...this.options,
-            level: () => this.level,
-            scope: this.options.scope ? `${this.options.scope}->${scope}` : scope,
-        });
-    }
-    /**
-     * Writes the arguments as a debug log entry.
-     * @param data Message or data to log.
-     * @returns This instance for chaining.
-     */
-    debug(...data) {
-        return this.write({ level: LogLevel.DEBUG, data, scope: this.scope });
-    }
-    /**
-     * Writes the arguments as error log entry.
-     * @param data Message or data to log.
-     * @returns This instance for chaining.
-     */
-    error(...data) {
-        return this.write({ level: LogLevel.ERROR, data, scope: this.scope });
-    }
-    /**
-     * Writes the arguments as an info log entry.
-     * @param data Message or data to log.
-     * @returns This instance for chaining.
-     */
-    info(...data) {
-        return this.write({ level: LogLevel.INFO, data, scope: this.scope });
-    }
-    /**
-     * Sets the log-level that determines which logs should be written. The specified level will be inherited by all scoped loggers unless they have log-level explicitly defined.
-     * @param level The log-level that determines which logs should be written; when `undefined`, the level will be inherited from the parent logger, or default to the environment level.
-     * @returns This instance for chaining.
-     */
-    setLevel(level) {
-        if (level !== undefined && level > this.options.minimumLevel) {
-            this._level = LogLevel.INFO;
-            this.warn(`Log level cannot be set to ${LogLevel[level]} whilst not in debug mode.`);
-        }
-        else {
-            this._level = level;
-        }
-        return this;
-    }
-    /**
-     * Writes the arguments as a trace log entry.
-     * @param data Message or data to log.
-     * @returns This instance for chaining.
-     */
-    trace(...data) {
-        return this.write({ level: LogLevel.TRACE, data, scope: this.scope });
-    }
-    /**
-     * Writes the arguments as a warning log entry.
-     * @param data Message or data to log.
-     * @returns This instance for chaining.
-     */
-    warn(...data) {
-        return this.write({ level: LogLevel.WARN, data, scope: this.scope });
-    }
-    /**
-     * Writes the log entry.
-     * @param entry Log entry to write.
-     * @returns This instance for chaining.
-     */
-    write(entry) {
-        if (entry.level <= this.level) {
-            this.options.targets.forEach((t) => t.write(entry));
-        }
-        return this;
-    }
-}
-
-// Polyfill, explicit resource management https://www.typescriptlang.org/docs/handbook/release-notes/typescript-5-2.html#using-declarations-and-explicit-resource-management
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-Symbol.dispose ??= Symbol("Symbol.dispose");
-/**
- * Creates a {@link IDisposable} that defers the disposing to the {@link dispose} function; disposing is guarded so that it may only occur once.
- * @param dispose Function responsible for disposing.
- * @returns Disposable whereby the disposing is delegated to the {@link dispose}  function.
- */
-function deferredDisposable(dispose) {
-    let isDisposed = false;
-    const guardedDispose = () => {
-        if (!isDisposed) {
-            dispose();
-            isDisposed = true;
-        }
-    };
-    return {
-        [Symbol.dispose]: guardedDispose,
-        dispose: guardedDispose,
-    };
-}
-
-/**
- * An event emitter that enables the listening for, and emitting of, events.
- */
-class EventEmitter {
-    /**
-     * Underlying collection of events and their listeners.
-     */
-    events = new Map();
-    /**
-     * Adds the event {@link listener} for the event named {@link eventName}.
-     * @param eventName Name of the event.
-     * @param listener Event handler function.
-     * @returns This instance with the {@link listener} added.
-     */
-    addListener(eventName, listener) {
-        return this.on(eventName, listener);
-    }
-    /**
-     * Adds the event {@link listener} for the event named {@link eventName}, and returns a disposable capable of removing the event listener.
-     * @param eventName Name of the event.
-     * @param listener Event handler function.
-     * @returns A disposable that removes the listener when disposed.
-     */
-    disposableOn(eventName, listener) {
-        this.addListener(eventName, listener);
-        return deferredDisposable(() => this.removeListener(eventName, listener));
-    }
-    /**
-     * Emits the {@link eventName}, invoking all event listeners with the specified {@link args}.
-     * @param eventName Name of the event.
-     * @param args Arguments supplied to each event listener.
-     * @returns `true` when there was a listener associated with the event; otherwise `false`.
-     */
-    emit(eventName, ...args) {
-        const listeners = this.events.get(eventName);
-        if (listeners === undefined) {
-            return false;
-        }
-        for (let i = 0; i < listeners.length;) {
-            const { listener, once } = listeners[i];
-            if (once) {
-                listeners.splice(i, 1);
-            }
-            else {
-                i++;
-            }
-            listener(...args);
-        }
-        return true;
-    }
-    /**
-     * Gets the event names with event listeners.
-     * @returns Event names.
-     */
-    eventNames() {
-        return Array.from(this.events.keys());
-    }
-    /**
-     * Gets the number of event listeners for the event named {@link eventName}. When a {@link listener} is defined, only matching event listeners are counted.
-     * @param eventName Name of the event.
-     * @param listener Optional event listener to count.
-     * @returns Number of event listeners.
-     */
-    listenerCount(eventName, listener) {
-        const listeners = this.events.get(eventName);
-        if (listeners === undefined || listener == undefined) {
-            return listeners?.length || 0;
-        }
-        let count = 0;
-        listeners.forEach((ev) => {
-            if (ev.listener === listener) {
-                count++;
-            }
-        });
-        return count;
-    }
-    /**
-     * Gets the event listeners for the event named {@link eventName}.
-     * @param eventName Name of the event.
-     * @returns The event listeners.
-     */
-    listeners(eventName) {
-        return Array.from(this.events.get(eventName) || []).map(({ listener }) => listener);
-    }
-    /**
-     * Removes the event {@link listener} for the event named {@link eventName}.
-     * @param eventName Name of the event.
-     * @param listener Event handler function.
-     * @returns This instance with the event {@link listener} removed.
-     */
-    off(eventName, listener) {
-        const listeners = this.events.get(eventName) || [];
-        for (let i = listeners.length - 1; i >= 0; i--) {
-            if (listeners[i].listener === listener) {
-                listeners.splice(i, 1);
-            }
-        }
-        return this;
-    }
-    /**
-     * Adds the event {@link listener} for the event named {@link eventName}.
-     * @param eventName Name of the event.
-     * @param listener Event handler function.
-     * @returns This instance with the event {@link listener} added.
-     */
-    on(eventName, listener) {
-        return this.add(eventName, (listeners) => listeners.push({ listener }));
-    }
-    /**
-     * Adds the **one-time** event {@link listener} for the event named {@link eventName}.
-     * @param eventName Name of the event.
-     * @param listener Event handler function.
-     * @returns This instance with the event {@link listener} added.
-     */
-    once(eventName, listener) {
-        return this.add(eventName, (listeners) => listeners.push({ listener, once: true }));
-    }
-    /**
-     * Adds the event {@link listener} to the beginning of the listeners for the event named {@link eventName}.
-     * @param eventName Name of the event.
-     * @param listener Event handler function.
-     * @returns This instance with the event {@link listener} prepended.
-     */
-    prependListener(eventName, listener) {
-        return this.add(eventName, (listeners) => listeners.splice(0, 0, { listener }));
-    }
-    /**
-     * Adds the **one-time** event {@link listener} to the beginning of the listeners for the event named {@link eventName}.
-     * @param eventName Name of the event.
-     * @param listener Event handler function.
-     * @returns This instance with the event {@link listener} prepended.
-     */
-    prependOnceListener(eventName, listener) {
-        return this.add(eventName, (listeners) => listeners.splice(0, 0, { listener, once: true }));
-    }
-    /**
-     * Removes all event listeners for the event named {@link eventName}.
-     * @param eventName Name of the event.
-     * @returns This instance with the event listeners removed
-     */
-    removeAllListeners(eventName) {
-        this.events.delete(eventName);
-        return this;
-    }
-    /**
-     * Removes the event {@link listener} for the event named {@link eventName}.
-     * @param eventName Name of the event.
-     * @param listener Event handler function.
-     * @returns This instance with the event {@link listener} removed.
-     */
-    removeListener(eventName, listener) {
-        return this.off(eventName, listener);
-    }
-    /**
-     * Adds the event {@link listener} for the event named {@link eventName}.
-     * @param eventName Name of the event.
-     * @param fn Function responsible for adding the new event handler function.
-     * @returns This instance with event {@link listener} added.
-     */
-    add(eventName, fn) {
-        let listeners = this.events.get(eventName);
-        if (listeners === undefined) {
-            listeners = [];
-            this.events.set(eventName, listeners);
-        }
-        fn(listeners);
-        return this;
-    }
-}
-
-/**
- * Determines whether the specified {@link value} is a {@link RawMessageResponse}.
- * @param value Value.
- * @returns `true` when the value of a {@link RawMessageResponse}; otherwise `false`.
- */
-function isRequest(value) {
-    return isMessage(value, "request") && has(value, "unidirectional", "boolean");
-}
-/**
- * Determines whether the specified {@link value} is a {@link RawMessageResponse}.
- * @param value Value.
- * @returns `true` when the value of a {@link RawMessageResponse; otherwise `false`.
- */
-function isResponse(value) {
-    return isMessage(value, "response") && has(value, "status", "number");
-}
-/**
- * Determines whether the specified {@link value} is a message of type {@link type}.
- * @param value Value.
- * @param type Message type.
- * @returns `true` when the value of a {@link Message} of type {@link type}; otherwise `false`.
- */
-function isMessage(value, type) {
-    // The value should be an object.
-    if (value === undefined || value === null || typeof value !== "object") {
-        return false;
-    }
-    // The value should have a __type property of "response".
-    if (!("__type" in value) || value.__type !== type) {
-        return false;
-    }
-    // The value should should have at least an id, status, and path1.
-    return has(value, "id", "string") && has(value, "path", "string");
-}
-/**
- * Determines whether the specified {@link key} exists in {@link obj}, and is typeof {@link type}.
- * @param obj Object to check.
- * @param key key to check for.
- * @param type Expected type.
- * @returns `true` when the {@link key} exists in the {@link obj}, and is typeof {@link type}.
- */
-function has(obj, key, type) {
-    return key in obj && typeof obj[key] === type;
-}
-
-/**
- * Message responder responsible for responding to a request.
- */
-class MessageResponder {
-    request;
-    proxy;
-    /**
-     * Indicates whether a response has already been sent in relation to the response.
-     */
-    _responded = false;
-    /**
-     * Initializes a new instance of the {@link MessageResponder} class.
-     * @param request The request the response is associated with.
-     * @param proxy Proxy responsible for forwarding the response to the client.
-     */
-    constructor(request, proxy) {
-        this.request = request;
-        this.proxy = proxy;
-    }
-    /**
-     * Indicates whether a response can be sent.
-     * @returns `true` when a response has not yet been set.
-     */
-    get canRespond() {
-        return !this._responded;
-    }
-    /**
-     * Sends a failure response with a status code of `500`.
-     * @param body Optional response body.
-     * @returns Promise fulfilled once the response has been sent.
-     */
-    fail(body) {
-        return this.send(500, body);
-    }
-    /**
-     * Sends the {@link body} as a response with the {@link status}
-     * @param status Response status.
-     * @param body Optional response body.
-     * @returns Promise fulfilled once the response has been sent.
-     */
-    async send(status, body) {
-        if (this.canRespond) {
-            await this.proxy({
-                __type: "response",
-                id: this.request.id,
-                path: this.request.path,
-                body,
-                status,
-            });
-            this._responded = true;
-        }
-    }
-    /**
-     * Sends a success response with a status code of `200`.
-     * @param body Optional response body.
-     * @returns Promise fulfilled once the response has been sent.
-     */
-    success(body) {
-        return this.send(200, body);
-    }
-}
-
-/**
- * Default request timeout.
- */
-const DEFAULT_TIMEOUT = 5000;
-const PUBLIC_PATH_PREFIX = "public:";
-const INTERNAL_PATH_PREFIX = "internal:";
-/**
- * Message gateway responsible for sending, routing, and receiving requests and responses.
- */
-class MessageGateway extends EventEmitter {
-    proxy;
-    actionProvider;
-    /**
-     * Requests with pending responses.
-     */
-    requests = new Map();
-    /**
-     * Registered routes, and their respective handlers.
-     */
-    routes = new EventEmitter();
-    /**
-     * Initializes a new instance of the {@link MessageGateway} class.
-     * @param proxy Proxy capable of sending messages to the plugin / property inspector.
-     * @param actionProvider Action provider responsible for retrieving actions associated with source messages.
-     */
-    constructor(proxy, actionProvider) {
-        super();
-        this.proxy = proxy;
-        this.actionProvider = actionProvider;
-    }
-    /**
-     * Sends the {@link requestOrPath} to the server; the server should be listening on {@link MessageGateway.route}.
-     * @param requestOrPath The request, or the path of the request.
-     * @param bodyOrUndefined Request body, or moot when constructing the request with {@link MessageRequestOptions}.
-     * @returns The response.
-     */
-    async fetch(requestOrPath, bodyOrUndefined) {
-        const id = crypto.randomUUID();
-        const { body, path, timeout = DEFAULT_TIMEOUT, unidirectional = false, } = typeof requestOrPath === "string" ? { body: bodyOrUndefined, path: requestOrPath } : requestOrPath;
-        // Initialize the response handler.
-        const response = new Promise((resolve) => {
-            this.requests.set(id, (res) => {
-                if (res.status !== 408) {
-                    clearTimeout(timeoutMonitor);
-                }
-                resolve(res);
-            });
-        });
-        // Start the timeout, and send the request.
-        const timeoutMonitor = setTimeout(() => this.handleResponse({ __type: "response", id, path, status: 408 }), timeout);
-        const accepted = await this.proxy({
-            __type: "request",
-            body,
-            id,
-            path,
-            unidirectional,
-        });
-        // When the server did not accept the request, return a 406.
-        if (!accepted) {
-            this.handleResponse({ __type: "response", id, path, status: 406 });
-        }
-        return response;
-    }
-    /**
-     * Attempts to process the specified {@link message}.
-     * @param message Message to process.
-     * @returns `true` when the {@link message} was processed by this instance; otherwise `false`.
-     */
-    async process(message) {
-        if (isRequest(message.payload)) {
-            // Server-side handling.
-            const action = this.actionProvider(message);
-            if (await this.handleRequest(action, message.payload)) {
-                return;
-            }
-            this.emit("unhandledRequest", message);
-        }
-        else if (isResponse(message.payload) && this.handleResponse(message.payload)) {
-            // Response handled successfully.
-            return;
-        }
-        this.emit("unhandledMessage", message);
-    }
-    /**
-     * Maps the specified {@link path} to the {@link handler}, allowing for requests from the client.
-     * @param path Path used to identify the route.
-     * @param handler Handler to be invoked when the request is received.
-     * @param options Optional routing configuration.
-     * @returns Disposable capable of removing the route handler.
-     */
-    route(path, handler, options) {
-        options = { filter: () => true, ...options };
-        return this.routes.disposableOn(path, async (ev) => {
-            if (options?.filter && options.filter(ev.request.action)) {
-                await ev.routed();
-                try {
-                    // Invoke the handler; when data was returned, propagate it as part of the response (if there wasn't already a response).
-                    const result = await handler(ev.request, ev.responder);
-                    if (result !== undefined) {
-                        await ev.responder.send(200, result);
-                    }
-                }
-                catch (err) {
-                    // Respond with an error before throwing.
-                    await ev.responder.send(500);
-                    throw err;
-                }
-            }
-        });
-    }
-    /**
-     * Handles inbound requests.
-     * @param action Action associated with the request.
-     * @param source The request.
-     * @returns `true` when the request was handled; otherwise `false`.
-     */
-    async handleRequest(action, source) {
-        const responder = new MessageResponder(source, this.proxy);
-        const request = {
-            action,
-            path: source.path,
-            unidirectional: source.unidirectional,
-            body: source.body,
-        };
-        // Get handlers of the path, and invoke them; filtering is applied by the handlers themselves
-        let routed = false;
-        const routes = this.routes.listeners(source.path);
-        for (const route of routes) {
-            await route({
-                request,
-                responder,
-                routed: async () => {
-                    // Flags the path as handled, sending an immediate 202 if the request was unidirectional.
-                    if (request.unidirectional) {
-                        await responder.send(202);
-                    }
-                    routed = true;
-                },
-            });
-        }
-        // The request was successfully routed, so fallback to a 200.
-        if (routed) {
-            await responder.send(200);
-            return true;
-        }
-        // When there were no applicable routes, return not-handled.
-        await responder.send(501);
-        return false;
-    }
-    /**
-     * Handles inbound response.
-     * @param res The response.
-     * @returns `true` when the response was handled; otherwise `false`.
-     */
-    handleResponse(res) {
-        const handler = this.requests.get(res.id);
-        this.requests.delete(res.id);
-        // Determine if there is a request pending a response.
-        if (handler) {
-            handler(new MessageResponse(res));
-            return true;
-        }
-        return false;
-    }
-}
-/**
- * Message response, received from the server.
- */
-class MessageResponse {
-    /**
-     * Body of the response.
-     */
-    body;
-    /**
-     * Status of the response.
-     * - `200` the request was successful.
-     * - `202` the request was unidirectional, and does not have a response.
-     * - `406` the request could not be accepted by the server.
-     * - `408` the request timed-out.
-     * - `500` the request failed.
-     * - `501` the request is not implemented by the server, and could not be fulfilled.
-     */
-    status;
-    /**
-     * Initializes a new instance of the {@link MessageResponse} class.
-     * @param res The status code, or the response.
-     */
-    constructor(res) {
-        this.body = res.body;
-        this.status = res.status;
-    }
-    /**
-     * Indicates whether the request was successful.
-     * @returns `true` when the status indicates a success; otherwise `false`.
-     */
-    get ok() {
-        return this.status >= 200 && this.status < 300;
-    }
-}
-
-const LOGGER_WRITE_PATH = `${INTERNAL_PATH_PREFIX}logger.write`;
-/**
- * Registers a route handler on the router, propagating any log entries to the specified logger for writing.
- * @param router Router to receive inbound log entries on.
- * @param logger Logger responsible for logging log entries.
- */
-function registerCreateLogEntryRoute(router, logger) {
-    router.route(LOGGER_WRITE_PATH, (req, res) => {
-        if (req.body === undefined) {
-            return res.fail();
-        }
-        const { level, message, scope } = req.body;
-        if (level === undefined) {
-            return res.fail();
-        }
-        logger.write({ level, data: [message], scope });
-        return res.success();
-    });
-}
-
-/**
- * Provides information for events received from Stream Deck.
- */
-class Event {
-    /**
-     * Event that occurred.
-     */
-    type;
-    /**
-     * Initializes a new instance of the {@link Event} class.
-     * @param source Source of the event, i.e. the original message from Stream Deck.
-     */
-    constructor(source) {
-        this.type = source.event;
-    }
-}
-
-/**
- * Provides information for an event relating to an action.
- */
-class ActionWithoutPayloadEvent extends Event {
-    action;
-    /**
-     * Initializes a new instance of the {@link ActionWithoutPayloadEvent} class.
-     * @param action Action that raised the event.
-     * @param source Source of the event, i.e. the original message from Stream Deck.
-     */
-    constructor(action, source) {
-        super(source);
-        this.action = action;
-    }
-}
-/**
- * Provides information for an event relating to an action.
- */
-class ActionEvent extends ActionWithoutPayloadEvent {
-    /**
-     * Provides additional information about the event that occurred, e.g. how many `ticks` the dial was rotated, the current `state` of the action, etc.
-     */
-    payload;
-    /**
-     * Initializes a new instance of the {@link ActionEvent} class.
-     * @param action Action that raised the event.
-     * @param source Source of the event, i.e. the original message from Stream Deck.
-     */
-    constructor(action, source) {
-        super(action, source);
-        this.payload = source.payload;
-    }
-}
-
-/**
- * Provides event information for when the plugin received the global settings.
- */
-class DidReceiveGlobalSettingsEvent extends Event {
-    /**
-     * Settings associated with the event.
-     */
-    settings;
-    /**
-     * Initializes a new instance of the {@link DidReceiveGlobalSettingsEvent} class.
-     * @param source Source of the event, i.e. the original message from Stream Deck.
-     */
-    constructor(source) {
-        super(source);
-        this.settings = source.payload.settings;
-    }
-}
-
-/**
- * Provides a wrapper around a value that is lazily instantiated.
- */
-class Lazy {
-    /**
-     * Private backing field for {@link Lazy.value}.
-     */
-    #value = undefined;
-    /**
-     * Factory responsible for instantiating the value.
-     */
-    #valueFactory;
-    /**
-     * Initializes a new instance of the {@link Lazy} class.
-     * @param valueFactory The factory responsible for instantiating the value.
-     */
-    constructor(valueFactory) {
-        this.#valueFactory = valueFactory;
-    }
-    /**
-     * Gets the value.
-     * @returns The value.
-     */
-    get value() {
-        if (this.#value === undefined) {
-            this.#value = this.#valueFactory();
-        }
-        return this.#value;
-    }
-}
-
-/**
- * Wraps an underlying Promise{T}, exposing the resolve and reject delegates as methods, allowing for it to be awaited, resolved, or rejected externally.
- */
-class PromiseCompletionSource {
-    /**
-     * The underlying promise that this instance is managing.
-     */
-    _promise;
-    /**
-     * Delegate used to reject the promise.
-     */
-    _reject;
-    /**
-     * Delegate used to resolve the promise.
-     */
-    _resolve;
-    /**
-     * Wraps an underlying Promise{T}, exposing the resolve and reject delegates as methods, allowing for it to be awaited, resolved, or rejected externally.
-     */
-    constructor() {
-        this._promise = new Promise((resolve, reject) => {
-            this._resolve = resolve;
-            this._reject = reject;
-        });
-    }
-    /**
-     * Gets the underlying promise being managed by this instance.
-     * @returns The promise.
-     */
-    get promise() {
-        return this._promise;
-    }
-    /**
-     * Rejects the promise, causing any awaited calls to throw.
-     * @param reason The reason for rejecting the promise.
-     */
-    setException(reason) {
-        if (this._reject) {
-            this._reject(reason);
-        }
-    }
-    /**
-     * Sets the result of the underlying promise, allowing any awaited calls to continue invocation.
-     * @param value The value to resolve the promise with.
-     */
-    setResult(value) {
-        if (this._resolve) {
-            this._resolve(value);
-        }
-    }
-}
-
 /**
  * Provides information for a version, as parsed from a string denoted as a collection of numbers separated by a period, for example `1.45.2`, `4.0.2.13098`. Parsing is opinionated
  * and strings should strictly conform to the format `{major}[.{minor}[.{patch}[.{build}]]]`; version numbers that form the version are optional, and when `undefined` will default to
@@ -6257,7 +6328,7 @@ class Version {
         if (result === null) {
             throw new Error(`Invalid format; expected "{major}[.{minor}[.{patch}[.{build}]]]" but was "${value}"`);
         }
-        [, this.major, this.minor, this.patch, this.build] = [...result.map((value) => parseInt(value) || 0)];
+        [, this.major = 0, this.minor = 0, this.patch = 0, this.build = 0] = result.map((value) => parseInt(value) || 0);
     }
     /**
      * Compares this instance to the {@link other} {@link Version}.
@@ -6265,14 +6336,11 @@ class Version {
      * @returns `-1` when this instance is less than the {@link other}, `1` when this instance is greater than {@link other}, otherwise `0`.
      */
     compareTo(other) {
-        const segments = ({ major, minor, build, patch }) => [major, minor, build, patch];
-        const thisSegments = segments(this);
-        const otherSegments = segments(other);
-        for (let i = 0; i < 4; i++) {
-            if (thisSegments[i] < otherSegments[i]) {
+        for (const segment of ["major", "minor", "build", "patch"]) {
+            if (this[segment] < other[segment]) {
                 return -1;
             }
-            else if (thisSegments[i] > otherSegments[i]) {
+            else if (this[segment] > other[segment]) {
                 return 1;
             }
         }
@@ -6281,6 +6349,368 @@ class Version {
     /** @inheritdoc */
     toString() {
         return `${this.major}.${this.minor}`;
+    }
+}
+
+/**
+ * Provides a {@link LogTarget} that logs to the console.
+ */
+class ConsoleTarget {
+    /**
+     * @inheritdoc
+     */
+    write(entry) {
+        switch (entry.level) {
+            case "error":
+                console.error(...entry.data);
+                break;
+            case "warn":
+                console.warn(...entry.data);
+                break;
+            default:
+                console.log(...entry.data);
+        }
+    }
+}
+
+// Remove any dependencies on node.
+const EOL = "\n";
+/**
+ * Creates a new string log entry formatter.
+ * @param opts Options that defines the type for the formatter.
+ * @returns The string {@link LogEntryFormatter}.
+ */
+function stringFormatter(opts) {
+    {
+        return (entry) => {
+            const { data, level, scope } = entry;
+            let prefix = `${new Date().toISOString()} ${level.toUpperCase().padEnd(5)} `;
+            if (scope) {
+                prefix += `${scope}: `;
+            }
+            return `${prefix}${reduce(data)}`;
+        };
+    }
+}
+/**
+ * Stringifies the provided data parameters that make up the log entry.
+ * @param data Data parameters.
+ * @returns The data represented as a single `string`.
+ */
+function reduce(data) {
+    let result = "";
+    let previousWasError = false;
+    for (const value of data) {
+        // When the value is an error, write the stack.
+        if (typeof value === "object" && value instanceof Error) {
+            result += `${EOL}${value.stack}`;
+            previousWasError = true;
+            continue;
+        }
+        // When the previous was an error, write a new line.
+        if (previousWasError) {
+            result += EOL;
+            previousWasError = false;
+        }
+        result += typeof value === "object" ? JSON.stringify(value) : value;
+        result += " ";
+    }
+    return result.trimEnd();
+}
+
+/* eslint-disable @typescript-eslint/sort-type-constituents */
+/**
+ * Gets the priority of the specified log level as a number; low numbers signify a higher priority.
+ * @param level Log level.
+ * @returns The priority as a number.
+ */
+function defcon(level) {
+    switch (level) {
+        case "error":
+            return 0;
+        case "warn":
+            return 1;
+        case "info":
+            return 2;
+        case "debug":
+            return 3;
+        case "trace":
+        default:
+            return 4;
+    }
+}
+
+/**
+ * Logger capable of forwarding messages to a {@link LogTarget}.
+ */
+class Logger {
+    /**
+     * Backing field for the {@link Logger.level}.
+     */
+    #level;
+    /**
+     * Options that define the loggers behavior.
+     */
+    #options;
+    /**
+     * Scope associated with this {@link Logger}.
+     */
+    #scope;
+    /**
+     * Initializes a new instance of the {@link Logger} class.
+     * @param opts Options that define the loggers behavior.
+     */
+    constructor(opts) {
+        this.#options = { minimumLevel: "trace", ...opts };
+        this.#scope = this.#options.scope === undefined || this.#options.scope.trim() === "" ? "" : this.#options.scope;
+        if (typeof this.#options.level !== "function") {
+            this.setLevel(this.#options.level);
+        }
+    }
+    /**
+     * Gets the {@link LogLevel}.
+     * @returns The {@link LogLevel}.
+     */
+    get level() {
+        if (this.#level !== undefined) {
+            return this.#level;
+        }
+        return typeof this.#options.level === "function" ? this.#options.level() : this.#options.level;
+    }
+    /**
+     * Creates a scoped logger with the given {@link scope}; logs created by scoped-loggers include their scope to enable their source to be easily identified.
+     * @param scope Value that represents the scope of the new logger.
+     * @returns The scoped logger, or this instance when {@link scope} is not defined.
+     */
+    createScope(scope) {
+        scope = scope.trim();
+        if (scope === "") {
+            return this;
+        }
+        return new Logger({
+            ...this.#options,
+            level: () => this.level,
+            scope: this.#options.scope ? `${this.#options.scope}->${scope}` : scope,
+        });
+    }
+    /**
+     * Writes the arguments as a debug log entry.
+     * @param data Message or data to log.
+     * @returns This instance for chaining.
+     */
+    debug(...data) {
+        return this.write({ level: "debug", data, scope: this.#scope });
+    }
+    /**
+     * Writes the arguments as error log entry.
+     * @param data Message or data to log.
+     * @returns This instance for chaining.
+     */
+    error(...data) {
+        return this.write({ level: "error", data, scope: this.#scope });
+    }
+    /**
+     * Writes the arguments as an info log entry.
+     * @param data Message or data to log.
+     * @returns This instance for chaining.
+     */
+    info(...data) {
+        return this.write({ level: "info", data, scope: this.#scope });
+    }
+    /**
+     * Sets the log-level that determines which logs should be written. The specified level will be inherited by all scoped loggers unless they have log-level explicitly defined.
+     * @param level The log-level that determines which logs should be written; when `undefined`, the level will be inherited from the parent logger, or default to the environment level.
+     * @returns This instance for chaining.
+     */
+    setLevel(level) {
+        if (level !== undefined && defcon(level) > defcon(this.#options.minimumLevel)) {
+            this.#level = "info";
+        }
+        else {
+            this.#level = level;
+        }
+        return this;
+    }
+    /**
+     * Writes the arguments as a trace log entry.
+     * @param data Message or data to log.
+     * @returns This instance for chaining.
+     */
+    trace(...data) {
+        return this.write({ level: "trace", data, scope: this.#scope });
+    }
+    /**
+     * Writes the arguments as a warning log entry.
+     * @param data Message or data to log.
+     * @returns This instance for chaining.
+     */
+    warn(...data) {
+        return this.write({ level: "warn", data, scope: this.#scope });
+    }
+    /**
+     * Writes the log entry.
+     * @param entry Log entry to write.
+     * @returns This instance for chaining.
+     */
+    write(entry) {
+        if (defcon(entry.level) <= defcon(this.level)) {
+            this.#options.targets.forEach((t) => t.write(entry));
+        }
+        return this;
+    }
+}
+
+/**
+ * Provides a {@link LogTarget} capable of logging to a local file system.
+ */
+class FileTarget {
+    /**
+     * File path where logs will be written.
+     */
+    #filePath;
+    /**
+     * Options that defines how logs should be written to the local file system.
+     */
+    #options;
+    /**
+     * Current size of the logs that have been written to the {@link FileTarget.#filePath}.
+     */
+    #size = 0;
+    /**
+     * Number of log entries that could not be written, and have not yet been reported in the log file.
+     */
+    #dropped = 0;
+    /**
+     * Initializes a new instance of the {@link FileTarget} class.
+     * @param options Options that defines how logs should be written to the local file system.
+     */
+    constructor(options) {
+        this.#options = options;
+        this.#filePath = this.getLogFilePath();
+        this.reIndex();
+    }
+    /**
+     * Writes the log entry to the log file. A log entry that cannot be written, for example because the disk is
+     * full or the file is read-only, is dropped rather than thrown to the caller; the number of dropped entries
+     * is written to the log file once writing succeeds again.
+     * @param entry The log entry to write.
+     */
+    write(entry) {
+        let msg = this.#options.format(entry);
+        if (this.#dropped > 0) {
+            msg = `${this.#options.format(this.getDroppedEntry())}\n${msg}`;
+        }
+        if (!this.tryAppend(msg + "\n")) {
+            this.#dropped++;
+            return;
+        }
+        this.#dropped = 0;
+        this.#size += msg.length;
+        if (this.#size >= this.#options.maxSize) {
+            this.reIndex();
+            this.#size = 0;
+        }
+    }
+    /**
+     * Gets the log entry that reports the number of log entries that were dropped.
+     * @returns The log entry.
+     */
+    getDroppedEntry() {
+        const count = this.#dropped;
+        return {
+            data: [
+                `${count} log ${count === 1 ? "entry was" : "entries were"} dropped because the log file could not be written.`,
+            ],
+            level: "warn",
+            scope: "",
+        };
+    }
+    /**
+     * Gets the file path to an indexed log file.
+     * @param index Optional index of the log file to be included as part of the file name.
+     * @returns File path that represents the indexed log file.
+     */
+    getLogFilePath(index = 0) {
+        return path.join(this.#options.dest, `${this.#options.fileName}.${index}.log`);
+    }
+    /**
+     * Gets the log files associated with this file target, including past and present.
+     * @returns Log file entries.
+     */
+    getLogFiles() {
+        const regex = /^\.(\d+)\.log$/;
+        return fs
+            .readdirSync(this.#options.dest, { withFileTypes: true })
+            .reduce((prev, entry) => {
+            if (entry.isDirectory() || entry.name.indexOf(this.#options.fileName) < 0) {
+                return prev;
+            }
+            const logIndex = entry.name.substring(this.#options.fileName.length).match(regex)?.[1];
+            if (!logIndex) {
+                return prev;
+            }
+            prev.push({
+                path: path.join(this.#options.dest, entry.name),
+                index: parseInt(logIndex),
+            });
+            return prev;
+        }, [])
+            .sort(({ index: a }, { index: b }) => {
+            return a < b ? -1 : a > b ? 1 : 0;
+        });
+    }
+    /**
+     * Re-indexes the existing log files associated with this file target, removing old log files whose
+     * index exceeds the `maxFileCount`, and renaming the remaining log files, leaving index "0" free
+     * for a new log file.
+     */
+    reIndex() {
+        // When the destination directory is new, create it, and return.
+        if (!fs.existsSync(this.#options.dest)) {
+            fs.mkdirSync(this.#options.dest, {
+                recursive: true,
+            });
+            return;
+        }
+        const logFiles = this.getLogFiles();
+        for (let i = logFiles.length - 1; i >= 0; i--) {
+            const log = logFiles[i];
+            if (!log) {
+                continue;
+            }
+            if (i >= this.#options.maxFileCount - 1) {
+                fs.rmSync(log.path);
+            }
+            else {
+                fs.renameSync(log.path, this.getLogFilePath(i + 1));
+            }
+        }
+    }
+    /**
+     * Appends the data to the log file.
+     * @param data Data to append.
+     * @returns `true` when the data was written; otherwise `false`.
+     */
+    tryAppend(data) {
+        let fd;
+        try {
+            fd = fs.openSync(this.#filePath, "a");
+            fs.writeSync(fd, data);
+            return true;
+        }
+        catch {
+            return false;
+        }
+        finally {
+            if (fd !== undefined) {
+                try {
+                    fs.closeSync(fd);
+                }
+                catch {
+                    // The data has been written, and the file descriptor cannot be used again.
+                }
+            }
+        }
     }
 }
 
@@ -6309,103 +6739,6 @@ function getPluginUUID() {
     return suffixIndex < 0 ? name : name.substring(0, suffixIndex);
 }
 
-/**
- * Provides a {@link LogTarget} capable of logging to a local file system.
- */
-class FileTarget {
-    options;
-    /**
-     * File path where logs will be written.
-     */
-    filePath;
-    /**
-     * Current size of the logs that have been written to the {@link FileTarget.filePath}.
-     */
-    size = 0;
-    /**
-     * Initializes a new instance of the {@link FileTarget} class.
-     * @param options Options that defines how logs should be written to the local file system.
-     */
-    constructor(options) {
-        this.options = options;
-        this.filePath = this.getLogFilePath();
-        this.reIndex();
-    }
-    /**
-     * @inheritdoc
-     */
-    write(entry) {
-        const fd = fs.openSync(this.filePath, "a");
-        try {
-            const msg = this.options.format(entry);
-            fs.writeSync(fd, msg + "\n");
-            this.size += msg.length;
-        }
-        finally {
-            fs.closeSync(fd);
-        }
-        if (this.size >= this.options.maxSize) {
-            this.reIndex();
-            this.size = 0;
-        }
-    }
-    /**
-     * Gets the file path to an indexed log file.
-     * @param index Optional index of the log file to be included as part of the file name.
-     * @returns File path that represents the indexed log file.
-     */
-    getLogFilePath(index = 0) {
-        return path.join(this.options.dest, `${this.options.fileName}.${index}.log`);
-    }
-    /**
-     * Gets the log files associated with this file target, including past and present.
-     * @returns Log file entries.
-     */
-    getLogFiles() {
-        const regex = /^\.(\d+)\.log$/;
-        return fs
-            .readdirSync(this.options.dest, { withFileTypes: true })
-            .reduce((prev, entry) => {
-            if (entry.isDirectory() || entry.name.indexOf(this.options.fileName) < 0) {
-                return prev;
-            }
-            const match = entry.name.substring(this.options.fileName.length).match(regex);
-            if (match?.length !== 2) {
-                return prev;
-            }
-            prev.push({
-                path: path.join(this.options.dest, entry.name),
-                index: parseInt(match[1]),
-            });
-            return prev;
-        }, [])
-            .sort(({ index: a }, { index: b }) => {
-            return a < b ? -1 : a > b ? 1 : 0;
-        });
-    }
-    /**
-     * Re-indexes the existing log files associated with this file target, removing old log files whose index exceeds the {@link FileTargetOptions.maxFileCount}, and renaming the
-     * remaining log files, leaving index "0" free for a new log file.
-     */
-    reIndex() {
-        // When the destination directory is new, create it, and return.
-        if (!fs.existsSync(this.options.dest)) {
-            fs.mkdirSync(this.options.dest);
-            return;
-        }
-        const logFiles = this.getLogFiles();
-        for (let i = logFiles.length - 1; i >= 0; i--) {
-            const log = logFiles[i];
-            if (i >= this.options.maxFileCount - 1) {
-                fs.rmSync(log.path);
-            }
-            else {
-                fs.renameSync(log.path, this.getLogFilePath(i + 1));
-            }
-        }
-    }
-}
-
 // Log all entires to a log file.
 const fileTarget = new FileTarget({
     dest: path.join(cwd(), "logs"),
@@ -6423,11 +6756,18 @@ if (isDebugMode()) {
  * Logger responsible for capturing log messages.
  */
 const logger = new Logger({
-    level: isDebugMode() ? LogLevel.DEBUG : LogLevel.INFO,
-    minimumLevel: isDebugMode() ? LogLevel.TRACE : LogLevel.DEBUG,
+    level: isDebugMode() ? "debug" : "info",
+    minimumLevel: isDebugMode() ? "trace" : "debug",
     targets,
 });
-process.once("uncaughtException", (err) => logger.error("Process encountered uncaught exception", err));
+process.once("uncaughtException", (err) => {
+    try {
+        logger.error("Process encountered uncaught exception", err);
+    }
+    catch {
+        // A failure to log must not throw from the handler, as Node.js would then terminate the process.
+    }
+});
 
 /**
  * Provides a connection between the plugin and the Stream Deck allowing for messages to be sent and received.
@@ -6448,7 +6788,7 @@ class Connection extends EventEmitter {
     /**
      * Underlying web socket connection.
      */
-    connection = new PromiseCompletionSource();
+    connection = withResolvers();
     /**
      * Logger scoped to the connection.
      */
@@ -6483,7 +6823,7 @@ class Connection extends EventEmitter {
                     uuid: this.registrationParameters.pluginUUID,
                 }));
                 // Web socket established a connection with the Stream Deck and the plugin was registered.
-                this.connection.setResult(webSocket);
+                this.connection.resolve(webSocket);
                 this.emit("connected", this.registrationParameters.info);
             };
         }
@@ -6515,6 +6855,9 @@ class Connection extends EventEmitter {
         for (let i = 0; i < process.argv.length - 1; i++) {
             const param = process.argv[i];
             const value = process.argv[++i];
+            if (value === undefined) {
+                break;
+            }
             switch (param) {
                 case RegistrationParameter.Port:
                     scopedLogger.debug(`port=${value}`);
@@ -6574,343 +6917,163 @@ class Connection extends EventEmitter {
 }
 const connection = new Connection();
 
-let manifest$1;
-let softwareMinimumVersion;
 /**
- * Gets the minimum version that this plugin required, as defined within the manifest.
- * @returns Minimum required version.
+ * Provides information for events received from Stream Deck.
  */
-function getSoftwareMinimumVersion() {
-    return (softwareMinimumVersion ??= new Version(getManifest().Software.MinimumVersion));
+class Event {
+    /**
+     * Event that occurred.
+     */
+    type;
+    /**
+     * Initializes a new instance of the {@link Event} class.
+     * @param source Source of the event, i.e. the original message from Stream Deck.
+     */
+    constructor(source) {
+        this.type = source.event;
+    }
+}
+
+/**
+ * Provides information for an event relating to an action.
+ */
+class ActionWithoutPayloadEvent extends Event {
+    action;
+    /**
+     * Initializes a new instance of the {@link ActionWithoutPayloadEvent} class.
+     * @param action Action that raised the event.
+     * @param source Source of the event, i.e. the original message from Stream Deck.
+     */
+    constructor(action, source) {
+        super(source);
+        this.action = action;
+    }
 }
 /**
- * Gets the manifest associated with the plugin.
- * @returns The manifest.
+ * Provides information for an event relating to an action.
  */
-function getManifest() {
-    return (manifest$1 ??= readManifest());
+class ActionEvent extends ActionWithoutPayloadEvent {
+    /**
+     * Provides additional information about the event that occurred, e.g. how many `ticks` the dial was rotated, the current `state` of the action, etc.
+     */
+    payload;
+    /**
+     * Initializes a new instance of the {@link ActionEvent} class.
+     * @param action Action that raised the event.
+     * @param source Source of the event, i.e. the original message from Stream Deck.
+     */
+    constructor(action, source) {
+        super(action, source);
+        this.payload = source.payload;
+    }
 }
-/**
- * Reads the manifest associated with the plugin from the `manifest.json` file.
- * @returns The manifest.
- */
-function readManifest() {
+
+const manifest$1 = new Lazy(() => {
     const path = join(process.cwd(), "manifest.json");
     if (!existsSync(path)) {
         throw new Error("Failed to read manifest.json as the file does not exist.");
     }
-    return JSON.parse(readFileSync(path, {
-        encoding: "utf-8",
-        flag: "r",
-    }).toString());
+    try {
+        return JSON.parse(readFileSync(path, {
+            encoding: "utf-8",
+            flag: "r",
+        }).toString());
+    }
+    catch (e) {
+        if (e instanceof SyntaxError) {
+            return null;
+        }
+        else {
+            throw e;
+        }
+    }
+});
+const softwareMinimumVersion = new Lazy(() => {
+    if (manifest$1.value === null) {
+        return null;
+    }
+    return new Version(manifest$1.value.Software.MinimumVersion);
+});
+/**
+ * Gets the minimum version that the plugin requires.
+ * @returns Minimum required version; otherwise `null` when the plugin is DRM protected.
+ */
+function getSoftwareMinimumVersion() {
+    return softwareMinimumVersion.value;
+}
+/**
+ * Gets the manifest associated with the plugin.
+ * @returns The manifest; otherwise `null` when the plugin is DRM protected.
+ */
+function getManifest() {
+    return manifest$1.value;
 }
 
 /**
- * Provides a read-only iterable collection of items that also acts as a partial polyfill for iterator helpers.
+ * Provides a cache for action settings, keyed by action instance identifier.
  */
-class Enumerable {
+class SettingsCache {
     /**
-     * Backing function responsible for providing the iterator of items.
+     * Underlying map of action ID to cached settings.
      */
-    #items;
+    #entries = new Map();
     /**
-     * Backing function for {@link Enumerable.length}.
+     * Clears the cached settings.
      */
-    #length;
-    /**
-     * Captured iterator from the underlying iterable; used to fulfil {@link IterableIterator} methods.
-     */
-    #iterator;
-    /**
-     * Initializes a new instance of the {@link Enumerable} class.
-     * @param source Source that contains the items.
-     * @returns The enumerable.
-     */
-    constructor(source) {
-        if (source instanceof Enumerable) {
-            // Enumerable
-            this.#items = source.#items;
-            this.#length = source.#length;
-        }
-        else if (Array.isArray(source)) {
-            // Array
-            this.#items = () => source.values();
-            this.#length = () => source.length;
-        }
-        else if (source instanceof Map || source instanceof Set) {
-            // Map or Set
-            this.#items = () => source.values();
-            this.#length = () => source.size;
-        }
-        else {
-            // IterableIterator delegate
-            this.#items = source;
-            this.#length = () => {
-                let i = 0;
-                // eslint-disable-next-line @typescript-eslint/no-unused-vars
-                for (const _ of this) {
-                    i++;
-                }
-                return i;
-            };
-        }
+    clear() {
+        this.#entries.clear();
     }
     /**
-     * Gets the number of items in the enumerable.
-     * @returns The number of items.
+     * Removes the cached settings for the specified action.
+     * @param id Action instance identifier.
      */
-    get length() {
-        return this.#length();
+    delete(id) {
+        this.#entries.delete(id);
     }
     /**
-     * Gets the iterator for the enumerable.
-     * @yields The items.
+     * Gets the cached settings for the specified action.
+     * @param id Action instance identifier.
+     * @returns The cached settings when present; otherwise `undefined`.
      */
-    *[Symbol.iterator]() {
-        for (const item of this.#items()) {
-            yield item;
-        }
+    get(id) {
+        const settings = this.#entries.get(id);
+        return settings !== undefined ? structuredClone(settings) : undefined;
     }
     /**
-     * Transforms each item within this iterator to an indexed pair, with each pair represented as an array.
-     * @returns An iterator of indexed pairs.
+     * Sets the cached settings for the specified action.
+     * @param id Action instance identifier.
+     * @param settings The settings to cache.
      */
-    asIndexedPairs() {
-        return new Enumerable(function* () {
-            let i = 0;
-            for (const item of this) {
-                yield [i++, item];
-            }
-        }.bind(this));
-    }
-    /**
-     * Returns an iterator with the first items dropped, up to the specified limit.
-     * @param limit The number of elements to drop from the start of the iteration.
-     * @returns An iterator of items after the limit.
-     */
-    drop(limit) {
-        if (isNaN(limit) || limit < 0) {
-            throw new RangeError("limit must be 0, or a positive number");
-        }
-        return new Enumerable(function* () {
-            let i = 0;
-            for (const item of this) {
-                if (i++ >= limit) {
-                    yield item;
-                }
-            }
-        }.bind(this));
-    }
-    /**
-     * Determines whether all items satisfy the specified predicate.
-     * @param predicate Function that determines whether each item fulfils the predicate.
-     * @returns `true` when all items satisfy the predicate; otherwise `false`.
-     */
-    every(predicate) {
-        for (const item of this) {
-            if (!predicate(item)) {
-                return false;
-            }
-        }
-        return true;
-    }
-    /**
-     * Returns an iterator of items that meet the specified predicate..
-     * @param predicate Function that determines which items to filter.
-     * @returns An iterator of filtered items.
-     */
-    filter(predicate) {
-        return new Enumerable(function* () {
-            for (const item of this) {
-                if (predicate(item)) {
-                    yield item;
-                }
-            }
-        }.bind(this));
-    }
-    /**
-     * Finds the first item that satisfies the specified predicate.
-     * @param predicate Predicate to match items against.
-     * @returns The first item that satisfied the predicate; otherwise `undefined`.
-     */
-    find(predicate) {
-        for (const item of this) {
-            if (predicate(item)) {
-                return item;
-            }
-        }
-    }
-    /**
-     * Finds the last item that satisfies the specified predicate.
-     * @param predicate Predicate to match items against.
-     * @returns The first item that satisfied the predicate; otherwise `undefined`.
-     */
-    findLast(predicate) {
-        let result = undefined;
-        for (const item of this) {
-            if (predicate(item)) {
-                result = item;
-            }
-        }
-        return result;
-    }
-    /**
-     * Returns an iterator containing items transformed using the specified mapper function.
-     * @param mapper Function responsible for transforming each item.
-     * @returns An iterator of transformed items.
-     */
-    flatMap(mapper) {
-        return new Enumerable(function* () {
-            for (const item of this) {
-                for (const mapped of mapper(item)) {
-                    yield mapped;
-                }
-            }
-        }.bind(this));
-    }
-    /**
-     * Iterates over each item, and invokes the specified function.
-     * @param fn Function to invoke against each item.
-     */
-    forEach(fn) {
-        for (const item of this) {
-            fn(item);
-        }
-    }
-    /**
-     * Determines whether the search item exists in the collection exists.
-     * @param search Item to search for.
-     * @returns `true` when the item was found; otherwise `false`.
-     */
-    includes(search) {
-        return this.some((item) => item === search);
-    }
-    /**
-     * Returns an iterator of mapped items using the mapper function.
-     * @param mapper Function responsible for mapping the items.
-     * @returns An iterator of mapped items.
-     */
-    map(mapper) {
-        return new Enumerable(function* () {
-            for (const item of this) {
-                yield mapper(item);
-            }
-        }.bind(this));
-    }
-    /**
-     * Captures the underlying iterable, if it is not already captured, and gets the next item in the iterator.
-     * @param args Optional values to send to the generator.
-     * @returns An iterator result of the current iteration; when `done` is `false`, the current `value` is provided.
-     */
-    next(...args) {
-        this.#iterator ??= this.#items();
-        const result = this.#iterator.next(...args);
-        if (result.done) {
-            this.#iterator = undefined;
-        }
-        return result;
-    }
-    /**
-     * Applies the accumulator function to each item, and returns the result.
-     * @param accumulator Function responsible for accumulating all items within the collection.
-     * @param initial Initial value supplied to the accumulator.
-     * @returns Result of accumulating each value.
-     */
-    reduce(accumulator, initial) {
-        if (this.length === 0) {
-            if (initial === undefined) {
-                throw new TypeError("Reduce of empty enumerable with no initial value.");
-            }
-            return initial;
-        }
-        let result = initial;
-        for (const item of this) {
-            if (result === undefined) {
-                result = item;
-            }
-            else {
-                result = accumulator(result, item);
-            }
-        }
-        return result;
-    }
-    /**
-     * Acts as if a `return` statement is inserted in the generator's body at the current suspended position.
-     *
-     * Please note, in the context of an {@link Enumerable}, calling {@link Enumerable.return} will clear the captured iterator,
-     * if there is one. Subsequent calls to {@link Enumerable.next} will result in re-capturing the underlying iterable, and
-     * yielding items from the beginning.
-     * @param value Value to return.
-     * @returns The value as an iterator result.
-     */
-    return(value) {
-        this.#iterator = undefined;
-        return { done: true, value };
-    }
-    /**
-     * Determines whether an item in the collection exists that satisfies the specified predicate.
-     * @param predicate Function used to search for an item.
-     * @returns `true` when the item was found; otherwise `false`.
-     */
-    some(predicate) {
-        for (const item of this) {
-            if (predicate(item)) {
-                return true;
-            }
-        }
-        return false;
-    }
-    /**
-     * Returns an iterator with the items, from 0, up to the specified limit.
-     * @param limit Limit of items to take.
-     * @returns An iterator of items from 0 to the limit.
-     */
-    take(limit) {
-        if (isNaN(limit) || limit < 0) {
-            throw new RangeError("limit must be 0, or a positive number");
-        }
-        return new Enumerable(function* () {
-            let i = 0;
-            for (const item of this) {
-                if (i++ < limit) {
-                    yield item;
-                }
-            }
-        }.bind(this));
-    }
-    /**
-     * Acts as if a `throw` statement is inserted in the generator's body at the current suspended position.
-     * @param e Error to throw.
-     */
-    throw(e) {
-        throw e;
-    }
-    /**
-     * Converts this iterator to an array.
-     * @returns The array of items from this iterator.
-     */
-    toArray() {
-        return Array.from(this);
-    }
-    /**
-     * Converts this iterator to serializable collection.
-     * @returns The serializable collection of items.
-     */
-    toJSON() {
-        return this.toArray();
-    }
-    /**
-     * Converts this iterator to a string.
-     * @returns The string.
-     */
-    toString() {
-        return `${this.toArray()}`;
+    set(id, settings) {
+        this.#entries.set(id, structuredClone(settings));
     }
 }
+/**
+ * Singleton instance of the settings cache.
+ */
+const settingsCache = new SettingsCache();
+
+/**
+ * Configuration shared by action components that must not depend on the plugin settings module.
+ */
+const actionConfig = {
+    /**
+     * Determines the behavior of when `onDidReceiveSettings` and `onDidReceiveGlobalSettings` are fired.
+     *
+     * - `false` (default) — `onDidReceiveSettings` and `onDidReceiveGlobalSettings` are only fired
+     * after the settings are updated within the property inspector.
+     * - `true` — `onDidReceiveSettings` and `onDidReceiveGlobalSettings` are fired after the settings
+     * are updated within the property inspector, and after calling `action.getSettings()` and
+     * `streamDeck.settings.getGlobalSettings()` respectively.
+     *
+     * This option replaces `useExperimentalMessageIdentifiers`, with inverted behavior.
+     */
+    useLegacySettingsBehavior: false,
+};
 
 const __items$1 = new Map();
 /**
- * Provides a read-only store of Stream Deck devices.
+ * Provides a read-only store of Stream Deck actions.
  */
 class ReadOnlyActionStore extends Enumerable {
     /**
@@ -7056,6 +7219,24 @@ class DeepLinkURL {
 }
 
 /**
+ * Provides event information for when the plugin received the global settings.
+ */
+class DidReceiveGlobalSettingsEvent extends Event {
+    /**
+     * Settings associated with the event.
+     */
+    settings;
+    /**
+     * Initializes a new instance of the {@link DidReceiveGlobalSettingsEvent} class.
+     * @param source Source of the event, i.e. the original message from Stream Deck.
+     */
+    constructor(source) {
+        super(source);
+        this.settings = source.payload.settings;
+    }
+}
+
+/**
  * Provides information for an event triggered by a message being sent to the plugin, from the property inspector.
  */
 class SendToPluginEvent extends Event {
@@ -7077,191 +7258,197 @@ class SendToPluginEvent extends Event {
 }
 
 /**
- * Gets the global settings associated with the plugin. Use in conjunction with {@link setGlobalSettings}.
- * @template T The type of global settings associated with the plugin.
- * @returns Promise containing the plugin's global settings.
+ * Validates the {@link streamDeckVersion} and manifest's `Software.MinimumVersion` are at least the {@link minimumVersion};
+ * when the version is not fulfilled, an error is thrown with the {@link feature} formatted into the message.
+ * @param minimumVersion Minimum required version.
+ * @param streamDeckVersion Actual application version.
+ * @param feature Feature that requires the version.
  */
-function getGlobalSettings() {
-    return new Promise((resolve) => {
-        connection.once("didReceiveGlobalSettings", (ev) => resolve(ev.payload.settings));
-        connection.send({
-            event: "getGlobalSettings",
-            context: connection.registrationParameters.pluginUUID,
-        });
-    });
-}
-/**
- * Occurs when the global settings are requested using {@link getGlobalSettings}, or when the the global settings were updated by the property inspector.
- * @template T The type of settings associated with the action.
- * @param listener Function to be invoked when the event occurs.
- * @returns A disposable that, when disposed, removes the listener.
- */
-function onDidReceiveGlobalSettings(listener) {
-    return connection.disposableOn("didReceiveGlobalSettings", (ev) => listener(new DidReceiveGlobalSettingsEvent(ev)));
-}
-/**
- * Occurs when the settings associated with an action instance are requested using {@link Action.getSettings}, or when the the settings were updated by the property inspector.
- * @template T The type of settings associated with the action.
- * @param listener Function to be invoked when the event occurs.
- * @returns A disposable that, when disposed, removes the listener.
- */
-function onDidReceiveSettings(listener) {
-    return connection.disposableOn("didReceiveSettings", (ev) => {
-        const action = actionStore.getActionById(ev.context);
-        if (action) {
-            listener(new ActionEvent(action, ev));
-        }
-    });
-}
-/**
- * Sets the global {@link settings} associated the plugin. **Note**, these settings are only available to this plugin, and should be used to persist information securely. Use in
- * conjunction with {@link getGlobalSettings}.
- * @param settings Settings to save.
- * @returns `Promise` resolved when the global `settings` are sent to Stream Deck.
- * @example
- * streamDeck.settings.setGlobalSettings({
- *   apiKey,
- *   connectedDate: new Date()
- * })
- */
-function setGlobalSettings(settings) {
-    return connection.send({
-        event: "setGlobalSettings",
-        context: connection.registrationParameters.pluginUUID,
-        payload: settings,
-    });
-}
-
-var settings = /*#__PURE__*/Object.freeze({
-    __proto__: null,
-    getGlobalSettings: getGlobalSettings,
-    onDidReceiveGlobalSettings: onDidReceiveGlobalSettings,
-    onDidReceiveSettings: onDidReceiveSettings,
-    setGlobalSettings: setGlobalSettings
-});
-
-/**
- * Property inspector providing information about its context, and functions for sending and fetching messages.
- */
-class PropertyInspector {
-    router;
-    /**
-     * Action associated with the property inspector
-     */
-    action;
-    /**
-     * Initializes a new instance of the {@link PropertyInspector} class.
-     * @param router Router responsible for fetching requests.
-     * @param source Source the property inspector is associated with.
-     */
-    constructor(router, source) {
-        this.router = router;
-        this.action = actionStore.getActionById(source.context);
+function requiresVersion(minimumVersion, streamDeckVersion, feature) {
+    const required = {
+        major: Math.floor(minimumVersion),
+        minor: Number(minimumVersion.toString().split(".").at(1) ?? 0), // Account for JavaScript's floating point precision.
+        patch: 0,
+        build: 0,
+    };
+    if (streamDeckVersion.compareTo(required) === -1) {
+        throw new Error(`[ERR_NOT_SUPPORTED]: ${feature} requires Stream Deck version ${required.major}.${required.minor} or higher, but current version is ${streamDeckVersion.major}.${streamDeckVersion.minor}; please update Stream Deck and the "Software.MinimumVersion" in the plugin's manifest to "${required.major}.${required.minor}" or higher.`);
     }
+    const softwareMinimumVersion = getSoftwareMinimumVersion();
+    if (softwareMinimumVersion !== null && softwareMinimumVersion.compareTo(required) === -1) {
+        throw new Error(`[ERR_NOT_SUPPORTED]: ${feature} requires Stream Deck version ${required.major}.${required.minor} or higher; please update the "Software.MinimumVersion" in the plugin's manifest to "${required.major}.${required.minor}" or higher.`);
+    }
+}
+
+const settings = {
     /**
-     * Sends a fetch request to the property inspector; the property inspector can listen for requests by registering routes.
-     * @template T The type of the response body.
-     * @param requestOrPath The request, or the path of the request.
-     * @param bodyOrUndefined Request body, or moot when constructing the request with {@link MessageRequestOptions}.
-     * @returns The response.
+     * Determines the behavior of when `onDidReceiveSettings` and `onDidReceiveGlobalSettings` are fired.
+     *
+     * - `false` (default) — `onDidReceiveSettings` and `onDidReceiveGlobalSettings` are only fired
+     * after the settings are updated within the property inspector.
+     * - `true` — `onDidReceiveSettings` and `onDidReceiveGlobalSettings` are fired after the settings
+     * are updated within the property inspector, and after calling `action.getSettings()` and
+     * `streamDeck.settings.getGlobalSettings()` respectively.
+     *
+     * This option replaces `useExperimentalMessageIdentifiers`, with inverted behavior.
      */
-    async fetch(requestOrPath, bodyOrUndefined) {
-        if (typeof requestOrPath === "string") {
-            return this.router.fetch(`${PUBLIC_PATH_PREFIX}${requestOrPath}`, bodyOrUndefined);
+    get useLegacySettingsBehavior() {
+        return actionConfig.useLegacySettingsBehavior;
+    },
+    /**
+     * Determines the behavior of when `onDidReceiveSettings` and `onDidReceiveGlobalSettings` are fired.
+     *
+     * - `false` (default) — `onDidReceiveSettings` and `onDidReceiveGlobalSettings` are only fired
+     * after the settings are updated within the property inspector.
+     * - `true` — `onDidReceiveSettings` and `onDidReceiveGlobalSettings` are fired after the settings
+     * are updated within the property inspector, and after calling `action.getSettings()` and
+     * `streamDeck.settings.getGlobalSettings()` respectively.
+     *
+     * This option replaces `useExperimentalMessageIdentifiers`, with inverted behavior.
+     */
+    set useLegacySettingsBehavior(value) {
+        const prev = actionConfig.useLegacySettingsBehavior;
+        if (prev === value) {
+            return;
         }
-        else {
-            return this.router.fetch({
-                ...requestOrPath,
-                path: `${PUBLIC_PATH_PREFIX}${requestOrPath.path}`,
+        try {
+            actionConfig.useLegacySettingsBehavior = value;
+            validateSettingsBehavior();
+            settingsCache.clear();
+        }
+        catch (err) {
+            actionConfig.useLegacySettingsBehavior = prev;
+            throw err;
+        }
+    },
+    /**
+     * Gets the global settings associated with the plugin.
+     * @template T The type of global settings associated with the plugin.
+     * @returns Promise containing the plugin's global settings.
+     */
+    getGlobalSettings: () => {
+        return new Promise((resolve) => {
+            connection.once("didReceiveGlobalSettings", (ev) => resolve(ev.payload.settings));
+            connection.send({
+                event: "getGlobalSettings",
+                context: connection.registrationParameters.pluginUUID,
+                id: randomUUID(),
             });
-        }
-    }
+        });
+    },
     /**
-     * Sends the {@link payload} to the property inspector. The plugin can also receive information from the property inspector via {@link streamDeck.ui.onSendToPlugin} and {@link SingletonAction.onSendToPlugin}
-     * allowing for bi-directional communication.
-     * @template T The type of the payload received from the property inspector.
-     * @param payload Payload to send to the property inspector.
-     * @returns `Promise` resolved when {@link payload} has been sent to the property inspector.
+     * Occurs when the global settings are updated within the property inspector.
+     *
+     * When `streamDeck.settings.useLegacySettingsBehavior` is set to `true`, this event will also
+     * occur when calling `getGlobalSettings()`.
+     * @template T The type of settings associated with the action.
+     * @param listener Function to be invoked when the event occurs.
+     * @returns A disposable that removes the listener.
      */
-    sendToPropertyInspector(payload) {
-        return connection.send({
-            event: "sendToPropertyInspector",
-            context: this.action.id,
-            payload,
+    onDidReceiveGlobalSettings: (listener) => {
+        return connection.disposableOn("didReceiveGlobalSettings", (ev) => {
+            // Do nothing when the global settings were requested.
+            if (!settings.useLegacySettingsBehavior && ev.id) {
+                return;
+            }
+            listener(new DidReceiveGlobalSettingsEvent(ev));
         });
-    }
-}
-
-let current;
-let debounceCount = 0;
-/**
- * Gets the current property inspector.
- * @returns The property inspector; otherwise `undefined`.
- */
-function getCurrentUI() {
-    return current;
-}
-/**
- * Router responsible for communicating with the property inspector.
- */
-const router = new MessageGateway(async (payload) => {
-    const current = getCurrentUI();
-    if (current) {
+    },
+    /**
+     * Occurs when the settings, associated with an action, are updated within the property inspector.
+     *
+     * When `streamDeck.settings.useLegacySettingsBehavior` is set to `true`, this event will also
+     * occur when calling `getSettings()` on an action.
+     * @template T The type of settings associated with the action.
+     * @param listener Function to be invoked when the event occurs.
+     * @returns A disposable that removes the listener.
+     */
+    onDidReceiveSettings: (listener) => {
+        return connection.disposableOn("didReceiveSettings", (ev) => {
+            // Do nothing when the action's settings were requested.
+            if (!settings.useLegacySettingsBehavior && ev.id) {
+                return;
+            }
+            const action = actionStore.getActionById(ev.context);
+            if (action) {
+                listener(new ActionEvent(action, ev));
+            }
+        });
+    },
+    /**
+     * Sets the global settings associated the plugin; these settings are only available to this plugin,
+     * and should be used to persist information securely.
+     * @param settings Settings to save.
+     * @example
+     * streamDeck.settings.setGlobalSettings({
+     *   apiKey,
+     *   connectedDate: new Date()
+     * })
+     */
+    setGlobalSettings: async (settings) => {
         await connection.send({
-            event: "sendToPropertyInspector",
-            context: current.action.id,
-            payload,
+            event: "setGlobalSettings",
+            context: connection.registrationParameters.pluginUUID,
+            payload: settings,
         });
-        return true;
-    }
-    return false;
-}, (source) => actionStore.getActionById(source.context));
+    },
+};
 /**
- * Determines whether the specified event is related to the current tracked property inspector.
- * @param ev The event.
- * @returns `true` when the event is related to the current property inspector.
+ * Validates the current settings behavior is compatible with the Stream Deck version, and the
+ * minimum version defined within the manifest.
  */
-function isCurrent(ev) {
-    return (current?.action?.id === ev.context &&
-        current?.action?.manifestId === ev.action &&
-        current?.action?.device?.id === ev.device);
+function validateSettingsBehavior() {
+    if (!settings.useLegacySettingsBehavior) {
+        requiresVersion(7.1, connection.version, "Default onDidReceiveSettings/onDidReceiveGlobalSettings behavior");
+    }
 }
-/*
- * To overcome event races, the debounce counter keeps track of appear vs disappear events, ensuring we only
- * clear the current ui when an equal number of matching disappear events occur.
- */
-connection.on("propertyInspectorDidAppear", (ev) => {
-    if (isCurrent(ev)) {
-        debounceCount++;
-    }
-    else {
-        debounceCount = 1;
-        current = new PropertyInspector(router, ev);
-    }
-});
-connection.on("propertyInspectorDidDisappear", (ev) => {
-    if (isCurrent(ev)) {
-        debounceCount--;
-        if (debounceCount <= 0) {
-            current = undefined;
-        }
-    }
-});
-connection.on("sendToPlugin", (ev) => router.process(ev));
 
 /**
- * Controller responsible for interacting with the property inspector associated with the plugin.
+ * Controller capable of sending/receiving payloads with the property inspector, and listening for events.
  */
 class UIController {
     /**
-     * Gets the current property inspector.
-     * @returns The property inspector; otherwise `undefined`.
+     * Action associated with the current property inspector.
      */
-    get current() {
-        return getCurrentUI();
+    #action;
+    /**
+     * To overcome event races, the debounce counter keeps track of appear vs disappear events, ensuring
+     * we only clear the current ui when an equal number of matching disappear events occur.
+     */
+    #appearanceStackCount = 0;
+    /**
+     * Initializes a new instance of the {@link UIController} class.
+     */
+    constructor() {
+        // Track the action for the current property inspector.
+        this.onDidAppear((ev) => {
+            if (this.#isCurrent(ev.action)) {
+                this.#appearanceStackCount++;
+            }
+            else {
+                this.#appearanceStackCount = 1;
+                this.#action = ev.action;
+            }
+        });
+        this.onDidDisappear((ev) => {
+            if (this.#isCurrent(ev.action)) {
+                this.#appearanceStackCount--;
+                if (this.#appearanceStackCount <= 0) {
+                    this.#action = undefined;
+                }
+            }
+        });
     }
     /**
-     * Occurs when the property inspector associated with the action becomes visible, i.e. the user selected an action in the Stream Deck application. See also {@link UIController.onDidDisappear}.
+     * Gets the action associated with the current property.
+     * @returns The action; otherwise `undefined` when a property inspector is not visible.
+     */
+    get action() {
+        return this.#action;
+    }
+    /**
+     * Occurs when the property inspector associated with the action becomes visible, i.e. the user
+     * selected an action in the Stream Deck application..
      * @template T The type of settings associated with the action.
      * @param listener Function to be invoked when the event occurs.
      * @returns A disposable that, when disposed, removes the listener.
@@ -7275,7 +7462,8 @@ class UIController {
         });
     }
     /**
-     * Occurs when the property inspector associated with the action becomes destroyed, i.e. the user unselected the action in the Stream Deck application. See also {@link UIController.onDidAppear}.
+     * Occurs when the property inspector associated with the action disappears, i.e. the user unselected
+     * the action in the Stream Deck application.
      * @template T The type of settings associated with the action.
      * @param listener Function to be invoked when the event occurs.
      * @returns A disposable that, when disposed, removes the listener.
@@ -7289,15 +7477,14 @@ class UIController {
         });
     }
     /**
-     * Occurs when a message was sent to the plugin _from_ the property inspector. The plugin can also send messages _to_ the property inspector using {@link UIController.current.sendMessage}
-     * or {@link Action.sendToPropertyInspector}.
+     * Occurs when a message was sent to the plugin _from_ the property inspector.
      * @template TPayload The type of the payload received from the property inspector.
      * @template TSettings The type of settings associated with the action.
      * @param listener Function to be invoked when the event occurs.
      * @returns A disposable that, when disposed, removes the listener.
      */
     onSendToPlugin(listener) {
-        return router.disposableOn("unhandledMessage", (ev) => {
+        return connection.disposableOn("sendToPlugin", (ev) => {
             const action = actionStore.getActionById(ev.context);
             if (action) {
                 listener(new SendToPluginEvent(action, ev));
@@ -7305,21 +7492,28 @@ class UIController {
         });
     }
     /**
-     * Registers the function as a route, exposing it to the property inspector via `streamDeck.plugin.fetch(path)`.
-     * @template TBody The type of the request body.
-     * @template TSettings The type of the action's settings.
-     * @param path Path that identifies the route.
-     * @param handler Handler to be invoked when a matching request is received.
-     * @param options Optional routing configuration.
-     * @returns Disposable capable of removing the route handler.
-     * @example
-     * streamDeck.ui.registerRoute("/toggle-light", async (req, res) => {
-     *   await lightService.toggle(req.body.lightId);
-     *   res.success();
-     * });
+     * Sends the payload to the property inspector; the payload is only sent when the property inspector
+     * is visible for an action provided by this plugin.
+     * @param payload Payload to send.
      */
-    registerRoute(path, handler, options) {
-        return router.route(`${PUBLIC_PATH_PREFIX}${path}`, handler, options);
+    async sendToPropertyInspector(payload) {
+        if (this.#action) {
+            await connection.send({
+                event: "sendToPropertyInspector",
+                context: this.#action.id,
+                payload,
+            });
+        }
+    }
+    /**
+     * Determines whether the specified action is the action for the current property inspector.
+     * @param action Action to check against.
+     * @returns `true` when the actions are the same.
+     */
+    #isCurrent(action) {
+        return (this.#action?.id === action.id &&
+            this.#action?.manifestId === action.manifestId &&
+            this.#action?.device?.id === action.device.id);
     }
 }
 const ui = new UIController();
@@ -7429,30 +7623,43 @@ class ActionContext {
     }
 }
 
+const REQUEST_TIMEOUT = 15 * 1000; // 15s
 /**
- * Provides a contextualized instance of an {@link Action}, allowing for direct communication with the Stream Deck.
- * @template T The type of settings associated with the action.
+ * Provides a contextualized instance of an action, allowing for direct communication with the Stream Deck.
+ * @template TSettings The type of settings associated with the action.
  */
-class Action extends ActionContext {
+class ActionBase extends ActionContext {
+    /**
+     * Gets the resources (files) associated with this action; these resources are embedded into the action when it is
+     * exported, either individually, or as part of a profile.
+     *
+     * Available from Stream Deck 7.1.
+     * @returns The resources.
+     */
+    async getResources() {
+        requiresVersion(7.1, connection.version, "getResources");
+        const res = await this.#fetch("getResources", "didReceiveResources");
+        return res.payload.resources;
+    }
     /**
      * Gets the settings associated this action instance.
-     * @template U The type of settings associated with the action.
      * @returns Promise containing the action instance's settings.
      */
-    getSettings() {
-        return new Promise((resolve) => {
-            const callback = (ev) => {
-                if (ev.context == this.id) {
-                    resolve(ev.payload.settings);
-                    connection.removeListener("didReceiveSettings", callback);
-                }
-            };
-            connection.on("didReceiveSettings", callback);
-            connection.send({
-                event: "getSettings",
-                context: this.id,
-            });
-        });
+    async getSettings() {
+        if (!actionConfig.useLegacySettingsBehavior) {
+            const cached = settingsCache.get(this.id);
+            if (cached !== undefined) {
+                logger.trace(JSON.stringify({
+                    event: "getSettings",
+                    context: this.id,
+                    source: "cache",
+                    settings: cached,
+                }));
+                return cached;
+            }
+        }
+        const res = await this.#fetch("getSettings", "didReceiveSettings");
+        return res.payload.settings;
     }
     /**
      * Determines whether this instance is a dial.
@@ -7469,36 +7676,85 @@ class Action extends ActionContext {
         return this.controllerType === "Keypad";
     }
     /**
-     * Sets the {@link settings} associated with this action instance. Use in conjunction with {@link Action.getSettings}.
-     * @param settings Settings to persist.
-     * @returns `Promise` resolved when the {@link settings} are sent to Stream Deck.
+     * Determines whether this instance is an Infobar.
+     * @returns `true` when this instance is an Infobar; otherwise `false`.
      */
-    setSettings(settings) {
+    isNeoInfobar() {
+        return this.controllerType === "Neo";
+    }
+    /**
+     * Sets the resources (files) associated with this action; these resources are embedded into the action when it is
+     * exported, either individually, or as part of a profile.
+     *
+     * Available from Stream Deck 7.1.
+     * @example
+     * action.setResources({
+     *   fileOne: "c:\\hello-world.txt",
+     *   anotherFile: "c:\\icon.png"
+     * });
+     * @param resources The resources as a map of file paths.
+     * @returns `Promise` resolved when the resources are saved to Stream Deck.
+     */
+    setResources(resources) {
+        requiresVersion(7.1, connection.version, "setResources");
         return connection.send({
-            event: "setSettings",
+            event: "setResources",
             context: this.id,
-            payload: settings,
+            payload: resources,
         });
     }
     /**
-     * Temporarily shows an alert (i.e. warning), in the form of an exclamation mark in a yellow triangle, on this action instance. Used to provide visual feedback when an action failed.
-     * @returns `Promise` resolved when the request to show an alert has been sent to Stream Deck.
+     * Sets the settings associated with this action instance.
+     * @param value Settings to persist.
+     * @returns `Promise` resolved when the settings are sent to Stream Deck.
      */
-    showAlert() {
+    setSettings(value) {
+        settingsCache.delete(this.id);
         return connection.send({
-            event: "showAlert",
+            event: "setSettings",
             context: this.id,
+            payload: value,
         });
+    }
+    /**
+     * Fetches information from Stream Deck by sending the command, and awaiting the event.
+     * @param command Name of the event (command) to send.
+     * @param event Name of the event to await.
+     * @returns The payload from the received event.
+     */
+    async #fetch(command, event) {
+        const { resolve, reject, promise } = withResolvers();
+        // Set a timeout to prevent endless awaiting.
+        const timeoutId = setTimeout(() => {
+            listener.dispose();
+            reject("The request timed out");
+        }, REQUEST_TIMEOUT);
+        // Listen for an event that can resolve the request.
+        const listener = connection.disposableOn(event, (ev) => {
+            // Make sure the received event is for this action.
+            if (ev.context == this.id) {
+                clearTimeout(timeoutId);
+                listener.dispose();
+                resolve(ev);
+            }
+        });
+        // Send the request; specifying an id signifies its a request.
+        await connection.send({
+            event: command,
+            context: this.id,
+            id: randomUUID(),
+        });
+        return promise;
     }
 }
 
 /**
  * Provides a contextualized instance of a dial action.
- * @template T The type of settings associated with the action.
+ * @template TSettings The type of settings associated with the action.
  */
-class DialAction extends Action {
+class DialAction extends ActionBase {
     /**
-     * Private backing field for {@link DialAction.coordinates}.
+     * Private backing field for the coordinates.
      */
     #coordinates;
     /**
@@ -7521,7 +7777,7 @@ class DialAction extends Action {
     }
     /**
      * Sets the feedback for the current layout associated with this action instance, allowing for the visual items to be updated. Layouts are a powerful way to provide dynamic information
-     * to users, and can be assigned in the manifest, or dynamically via {@link Action.setFeedbackLayout}.
+     * to users, and can be assigned in the manifest, or dynamically via {@link DialAction.setFeedbackLayout}.
      *
      * The {@link feedback} payload defines which items within the layout will be updated, and are identified by their property name (defined as the `key` in the layout's definition).
      * The values can either by a complete new definition, a `string` for layout item types of `text` and `pixmap`, or a `number` for layout item types of `bar` and `gbar`.
@@ -7537,7 +7793,7 @@ class DialAction extends Action {
     }
     /**
      * Sets the layout associated with this action instance. The layout must be either a built-in layout identifier, or path to a local layout JSON file within the plugin's folder.
-     * Use in conjunction with {@link Action.setFeedback} to update the layout's current items' settings.
+     * Use in conjunction with {@link DialAction.setFeedback} to update the layout's current items' settings.
      * @param layout Name of a pre-defined layout, or relative path to a custom one.
      * @returns `Promise` resolved when the new layout has been sent to Stream Deck.
      */
@@ -7594,6 +7850,16 @@ class DialAction extends Action {
         });
     }
     /**
+     * Shows a temporary alert (i.e. warning) indicator on the touch strip associated with the action.
+     * @returns `Promise` resolved when the request to show an alert has been sent to Stream Deck.
+     */
+    showAlert() {
+        return connection.send({
+            event: "showAlert",
+            context: this.id,
+        });
+    }
+    /**
      * @inheritdoc
      */
     toJSON() {
@@ -7606,11 +7872,11 @@ class DialAction extends Action {
 
 /**
  * Provides a contextualized instance of a key action.
- * @template T The type of settings associated with the action.
+ * @template TSettings The type of settings associated with the action.
  */
-class KeyAction extends Action {
+class KeyAction extends ActionBase {
     /**
-     * Private backing field for {@link KeyAction.coordinates}.
+     * Private backing field for the coordinates.
      */
     #coordinates;
     /**
@@ -7695,7 +7961,18 @@ class KeyAction extends Action {
         });
     }
     /**
-     * Temporarily shows an "OK" (i.e. success), in the form of a check-mark in a green circle, on this action instance. Used to provide visual feedback when an action successfully
+     * Shows a temporary alert (i.e. warning), in the form of an exclamation mark in a yellow triangle, on the key.
+     * @returns `Promise` resolved when the request to show an alert has been sent to Stream Deck.
+     */
+    showAlert() {
+        return connection.send({
+            event: "showAlert",
+            context: this.id,
+        });
+    }
+    /**
+     * Temporarily shows an "OK" (i.e. success), in the form of a check-mark in a green circle, on this action instance.
+     * Used to provide visual feedback when an action successfully
      * executed.
      * @returns `Promise` resolved when the request to show an "OK" has been sent to Stream Deck.
      */
@@ -7717,6 +7994,77 @@ class KeyAction extends Action {
     }
 }
 
+/**
+ * Provides a contextualized instance of a Neo Infobar action found on Stream Deck Neo.
+ * @template TSettings The type of settings associated with the action.
+ */
+class NeoInfobarAction extends ActionBase {
+    /**
+     * Private backing field for the coordinates.
+     */
+    #coordinates;
+    /**
+     * Initializes a new instance of the {@see NeoInfobarAction} class.
+     * @param source Source of the action.
+     */
+    constructor(source) {
+        super(source);
+        if (source.payload.controller !== "Neo") {
+            throw new Error("Unable to create NeoInfobarAction; source event controller is not 'Neo'");
+        }
+        this.#coordinates = Object.freeze(source.payload.coordinates);
+    }
+    /**
+     * Coordinates of the Infobar.
+     * @returns The coordinates.
+     */
+    get coordinates() {
+        return this.#coordinates;
+    }
+    /**
+     * Sets the feedback for the current layout associated with this action instance, allowing for the visual items to be
+     * updated. Layouts are a powerful way to provide dynamic information to users, and can be assigned in the manifest,
+     * or dynamically via `setFeedbackLayout`.
+     *
+     * The `feedback` payload defines which items within the layout will be updated, and are identified by their property
+     * name (defined as the `key` in the layout's definition). The values can either be a complete new definition, a `string`
+     * for layout item types of `text` and `pixmap`, or a `number` for layout item types of `bar` and `gbar`.
+     * @param feedback Object containing information about the layout items to be updated.
+     * @returns `Promise` resolved when the request to set the `feedback` has been sent to Stream Deck.
+     */
+    setFeedback(feedback) {
+        return connection.send({
+            event: "setFeedback",
+            context: this.id,
+            payload: feedback,
+        });
+    }
+    /**
+     * Sets the layout associated with this action instance. The layout must be a path to a local layout JSON file within
+     * the plugin's folder. Use in conjunction with `setFeedback` to update the layout's current items' settings.
+     * @param layout Relative path to the layout file.
+     * @returns `Promise` resolved when the new layout has been sent to Stream Deck.
+     */
+    setFeedbackLayout(layout) {
+        return connection.send({
+            event: "setFeedbackLayout",
+            context: this.id,
+            payload: {
+                layout,
+            },
+        });
+    }
+    /**
+     * @inheritdoc
+     */
+    toJSON() {
+        return {
+            ...super.toJSON(),
+            coordinates: this.coordinates,
+        };
+    }
+}
+
 const manifest = new Lazy(() => getManifest());
 /**
  * Provides functions, and information, for interacting with Stream Deck actions.
@@ -7729,11 +8077,23 @@ class ActionService extends ReadOnlyActionStore {
         super();
         // Adds the action to the store.
         connection.prependListener("willAppear", (ev) => {
-            const action = ev.payload.controller === "Encoder" ? new DialAction(ev) : new KeyAction(ev);
+            const action = this.#createAction(ev);
             actionStore.set(action);
+            if (!actionConfig.useLegacySettingsBehavior) {
+                settingsCache.set(ev.context, ev.payload.settings);
+            }
+        });
+        // Update the settings cache when settings are received.
+        connection.prependListener("didReceiveSettings", (ev) => {
+            if (!actionConfig.useLegacySettingsBehavior) {
+                settingsCache.set(ev.context, ev.payload.settings);
+            }
         });
         // Remove the action from the store.
-        connection.prependListener("willDisappear", (ev) => actionStore.delete(ev.context));
+        connection.prependListener("willDisappear", (ev) => {
+            actionStore.delete(ev.context);
+            settingsCache.delete(ev.context);
+        });
     }
     /**
      * Occurs when the user presses a dial (Stream Deck +).
@@ -7778,6 +8138,23 @@ class ActionService extends ReadOnlyActionStore {
         });
     }
     /**
+     * Occurs when the resources are updated within the property inspector.
+     * @param listener Function to be invoked when the event occurs.
+     * @returns A disposable that, when disposed, removes the listener.
+     */
+    onDidReceiveResources(listener) {
+        return connection.disposableOn("didReceiveResources", (ev) => {
+            // When the id is defined, the resources were requested, so we don't propagate the event.
+            if (ev.id !== undefined) {
+                return;
+            }
+            const action = actionStore.getActionById(ev.context);
+            if (action) {
+                listener(new ActionEvent(action, ev));
+            }
+        });
+    }
+    /**
      * Occurs when the user presses a action down.
      * @template T The type of settings associated with the action.
      * @param listener Function to be invoked when the event occurs.
@@ -7806,7 +8183,7 @@ class ActionService extends ReadOnlyActionStore {
         });
     }
     /**
-     * Occurs when the user updates an action's title settings in the Stream Deck application. See also {@link Action.setTitle}.
+     * Occurs when the user updates an action's title settings in the Stream Deck application.
      * @template T The type of settings associated with the action.
      * @param listener Function to be invoked when the event occurs.
      * @returns A disposable that, when disposed, removes the listener.
@@ -7875,7 +8252,7 @@ class ActionService extends ReadOnlyActionStore {
         if (action.manifestId === undefined) {
             throw new Error("The action's manifestId cannot be undefined.");
         }
-        if (!manifest.value.Actions.some((a) => a.UUID === action.manifestId)) {
+        if (manifest.value !== null && !manifest.value.Actions.some((a) => a.UUID === action.manifestId)) {
             throw new Error(`The action's manifestId was not found within the manifest: ${action.manifestId}`);
         }
         // Routes an event to the action, when the applicable listener is defined on the action.
@@ -7896,7 +8273,8 @@ class ActionService extends ReadOnlyActionStore {
         route(this.onDialUp, action.onDialUp);
         route(this.onDialRotate, action.onDialRotate);
         route(ui.onSendToPlugin, action.onSendToPlugin);
-        route(onDidReceiveSettings, action.onDidReceiveSettings);
+        route(this.onDidReceiveResources, action.onDidReceiveResources);
+        route(settings.onDidReceiveSettings, action.onDidReceiveSettings);
         route(this.onKeyDown, action.onKeyDown);
         route(this.onKeyUp, action.onKeyUp);
         route(ui.onDidAppear, action.onPropertyInspectorDidAppear);
@@ -7906,33 +8284,26 @@ class ActionService extends ReadOnlyActionStore {
         route(this.onWillAppear, action.onWillAppear);
         route(this.onWillDisappear, action.onWillDisappear);
     }
+    /**
+     * Creates an instance of an action from its associated controller.
+     * @param ev Event that contains the controller.
+     * @returns The action instance.
+     */
+    #createAction(ev) {
+        switch (ev.payload.controller) {
+            case "Encoder":
+                return new DialAction(ev);
+            case "Neo":
+                return new NeoInfobarAction(ev);
+            default:
+                return new KeyAction(ev);
+        }
+    }
 }
 /**
  * Service for interacting with Stream Deck actions.
  */
 const actionService = new ActionService();
-
-/**
- * Validates the {@link streamDeckVersion} and manifest's `Software.MinimumVersion` are at least the {@link minimumVersion}; when the version is not fulfilled, an error is thrown with the
- * {@link feature} formatted into the message.
- * @param minimumVersion Minimum required version.
- * @param streamDeckVersion Actual application version.
- * @param feature Feature that requires the version.
- */
-function requiresVersion(minimumVersion, streamDeckVersion, feature) {
-    const required = {
-        major: Math.floor(minimumVersion),
-        minor: Number(minimumVersion.toString().split(".").at(1) ?? 0), // Account for JavaScript's floating point precision.
-        patch: 0,
-        build: 0,
-    };
-    if (streamDeckVersion.compareTo(required) === -1) {
-        throw new Error(`[ERR_NOT_SUPPORTED]: ${feature} requires Stream Deck version ${required.major}.${required.minor} or higher, but current version is ${streamDeckVersion.major}.${streamDeckVersion.minor}; please update Stream Deck and the "Software.MinimumVersion" in the plugin's manifest to "${required.major}.${required.minor}" or higher.`);
-    }
-    else if (getSoftwareMinimumVersion().compareTo(required) === -1) {
-        throw new Error(`[ERR_NOT_SUPPORTED]: ${feature} requires Stream Deck version ${required.major}.${required.minor} or higher; please update the "Software.MinimumVersion" in the plugin's manifest to "${required.major}.${required.minor}" or higher.`);
-    }
-}
 
 /**
  * Provides information about a device.
@@ -8096,16 +8467,18 @@ function fileSystemLocaleProvider(language) {
         return null;
     }
 }
-
 /**
- * Collection of error codes.
+ * Parses the localizations from the specified contents, or throws a `TypeError` when unsuccessful.
+ * @param contents Contents that represent the stringified JSON containing the localizations.
+ * @returns The localizations; otherwise a `TypeError`.
  */
-const errorCode = {
-    /**
-     * Indicates the current Node.js SDK is not compatible with the SDK Version specified within the manifest.
-     */
-    incompatibleSdkVersion: 652025,
-};
+function parseLocalizations(contents) {
+    const json = JSON.parse(contents);
+    if (json !== undefined && json !== null && typeof json === "object" && "Localization" in json) {
+        return json["Localization"];
+    }
+    throw new TypeError(`Translations must be a JSON object nested under a property named "Localization"`);
+}
 
 /**
  * Requests the Stream Deck switches the current profile of the specified {@link deviceId} to the {@link profile}; when no {@link profile} is provided the previously active profile
@@ -8271,13 +8644,6 @@ const streamDeck = {
         return logger;
     },
     /**
-     * Manifest associated with the plugin, as defined within the `manifest.json` file.
-     * @returns The manifest.
-     */
-    get manifest() {
-        return getManifest();
-    },
-    /**
      * Namespace for Stream Deck profiles.
      * @returns Profiles namespace.
      */
@@ -8307,20 +8673,12 @@ const streamDeck = {
     },
     /**
      * Connects the plugin to the Stream Deck.
-     * @returns A promise resolved when a connection has been established.
      */
-    connect() {
-        return connection.connect();
+    async connect() {
+        validateSettingsBehavior();
+        await connection.connect();
     },
 };
-registerCreateLogEntryRoute(router, logger);
-/**
- * Validate compatibility with manifest `SDKVersion`.
- */
-if (streamDeck.manifest.SDKVersion >= 3) {
-    logger.error("[ERR_NOT_SUPPORTED]: Manifest SDKVersion 3 requires @elgato/streamdeck 2.0 or higher.");
-    process.exit(errorCode.incompatibleSdkVersion);
-}
 
 /******************************************************************************
 Copyright (c) Microsoft Corporation.
@@ -8780,7 +9138,7 @@ async function respondToAccessibilityCheck(payload, baseUrl) {
     if (event !== "checkAccessibility")
         return false;
     const trusted = await checkAccessibility(baseUrl);
-    await streamDeck.ui.current?.sendToPropertyInspector({ event: "checkAccessibility", trusted });
+    await streamDeck.ui.sendToPropertyInspector({ event: "checkAccessibility", trusted });
     return true;
 }
 
@@ -11886,10 +12244,16 @@ function bindsBySession(kind) {
  */
 class CoalescedRunner {
     job;
+    onError;
     running = false;
     pending = false;
-    constructor(job) {
+    /**
+     * `onError` receives whatever the job throws. It is required because the
+     * runner catches: without it a failed poll leaves a stale key and no trace.
+     */
+    constructor(job, onError) {
         this.job = job;
+        this.onError = onError;
     }
     /**
      * Run the job, or — if it is already running — schedule one rerun after it
@@ -11909,9 +12273,10 @@ class CoalescedRunner {
                 try {
                     await this.job();
                 }
-                catch {
-                    // The job owns its error reporting; a throw must not stop a
-                    // queued rerun or permanently wedge the runner.
+                catch (err) {
+                    // Reported, not rethrown: a throw must not stop a queued
+                    // rerun or permanently wedge the runner.
+                    this.onError(err);
                 }
             } while (this.pending);
         }
@@ -12349,9 +12714,10 @@ const chains = new Map();
  * request.
  *
  * Read what this is and is not. It is NOT a proof that a legitimate hold
- * finishes sooner: the locked focus path awaits Stream Deck SDK round-trips
- * (`getSettings`, `showOk`) that have no timeout at all, so no finite upper
- * bound on a healthy hold can be derived from that code. It is a chosen
+ * finishes sooner: the locked focus path awaits Stream Deck SDK calls, and
+ * only `getSettings` has a timeout (15 s, since SDK 3); `showOk` and the other
+ * sends wait on the connection with none, so no finite upper bound on a
+ * healthy hold can be derived from that code. It is a chosen
  * recovery policy, and the tradeoff it makes is explicit in both directions:
  * a healthy press slower than this can be taken from (see the overlap note on
  * {@link runExclusive}), and a genuinely wedged key stays dead until this much
@@ -12359,10 +12725,11 @@ const chains = new Map();
  *
  * The number is anchored to what IS bounded: the path's subprocesses cap at
  * roughly 39s (three osascript at 8s, three tmux at 5s) if every one times
- * out, so a value below that would take from a press whose slowness is fully
- * explained by bounded work. 45s clears it with a small margin. A press that
- * exceeds 45s is, by construction, one whose extra time came from something
- * unbounded — which is the condition this exists to recover from.
+ * out, and 45s clears that with a small margin. It does NOT clear every bounded
+ * case: a settings reply that arrives just before its 15s timeout, followed by
+ * every subprocess timing out, reaches about 54s, so that press can be taken
+ * from while it is still healthy. Accepted: it needs seven near-timeouts in one
+ * press, and a higher limit would keep a wedged key dead for longer.
  */
 const MAX_HOLD_MS = 45_000;
 /**
@@ -12386,10 +12753,11 @@ let holderSeq = 0;
  * next press after the threshold, and a press before it is still dropped.
  *
  * Why it exists: every subprocess in the focus path is bounded (osascript 8s,
- * tmux 5s), but the SDK round-trips around them are not — `getSettings()` waits
- * for a `didReceiveSettings` reply that a dropped websocket message never
- * delivers. A holder stuck on one of those held the key for the life of the
- * process, and because the key is the literal string "iterm-focus" shared by
+ * tmux 5s), but the SDK calls around them were not: until SDK 3,
+ * `getSettings()` waited forever for a `didReceiveSettings` reply that a dropped
+ * websocket message never delivers (it now rejects after 15 s; sends such as
+ * `showOk` still have no timeout). A holder stuck on one of those held the key
+ * for the life of the process, and because the key is the literal string "iterm-focus" shared by
  * every focus action, one lost reply silently killed every one of them until the
  * plugin was restarted.
  *
@@ -12515,6 +12883,104 @@ async function runFocusPress(label, key, task) {
         await perform(describeDroppedPress(label, FOCUS_KEY, outcome.heldForMs), key);
 }
 
+/**
+ * WHAT IT'S FOR: decides what to log when an async handler or poll fails and
+ * nothing in the action caught it, so one failed request is a log line instead
+ * of a step towards the plugin process exiting.
+ *
+ * Why it is needed: the SDK registers its `uncaughtException` handler with
+ * `process.once`, so the FIRST unhandled rejection is logged and the SECOND one
+ * ends the process. Since SDK 3, `getSettings()` rejects after 15 s when Stream
+ * Deck never answers (1.4.1 waited forever), and it is called from poll timers
+ * and key handlers that do not catch. `plugin.ts` routes every unhandled
+ * rejection here. Polls that run in a `CoalescedRunner`, which catches, report
+ * their failures here by name instead.
+ *
+ * It never logs an Error's message, or a rejected value it does not recognise:
+ * Paste Snippet's errors can carry the text being pasted. It logs the error's
+ * class and where it was thrown.
+ */
+const KNOWN_ERROR_NAMES = new Set([
+    "Error",
+    "TypeError",
+    "RangeError",
+    "SyntaxError",
+    "ReferenceError",
+    "EvalError",
+    "URIError",
+    "AggregateError",
+    "DOMException",
+]);
+/**
+ * The constructor name, and NOTHING else. Not `error.name`: that property is
+ * writable, and `e.name = "leaked:" + e.message` demonstrably round-trips the
+ * message through it — which is exactly the leak this exists to prevent. Not
+ * the message, not the stack. A throw from anywhere that touched the
+ * selection/snippet text can carry that text, and Paste Snippet's contract is
+ * that such text never reaches a log line at any level.
+ */
+function errorClass(error) {
+    if (error === null || error === undefined)
+        return typeof error;
+    // An EXACT allowlist of the built-in error types, not a shape check: a
+    // class name is normally a safe identifier, but a dynamically named
+    // constructor can be built from arbitrary text — and a name-shaped secret
+    // would pass any pattern. Anything else logs as the useless-but-safe
+    // "Error", which is the whole point of this function.
+    const ctor = error.constructor;
+    const name = typeof ctor?.name === "string" ? ctor.name : "";
+    return KNOWN_ERROR_NAMES.has(name) ? name : error instanceof Error ? "Error" : typeof error;
+}
+/** The string SDK 3 rejects with when Stream Deck does not answer a request. */
+const SDK_TIMEOUT = "The request timed out";
+/** How long an identical line stays quiet, so a failing poll cannot fill the log. */
+const REPEAT_QUIET_MS = 60_000;
+/**
+ * One log line for a rejected value, with no text taken from an error message or
+ * from a class name outside the built-in ones. `what` names the work that failed.
+ */
+function describeRejection(reason, what = "Unhandled rejection") {
+    if (reason === SDK_TIMEOUT)
+        return `${what}: Stream Deck did not answer a request (SDK timeout).`;
+    if (!(reason instanceof Error))
+        return `${what}: a ${typeof reason} value, details omitted.`;
+    // The stack repeats the message, which may span lines and may itself contain
+    // text shaped like a frame, so cut the message out by value before looking.
+    // If it cannot be located, report no frame rather than risk printing it.
+    const stack = reason.stack ?? "";
+    const at = stack.indexOf(reason.message);
+    const frames = at === -1 ? "" : stack.slice(at + reason.message.length);
+    const frame = /^\s+at (.+)$/m.exec(frames)?.[1];
+    return `${what}: ${errorClass(reason)}${frame ? ` at ${frame}` : ""}, message omitted.`;
+}
+/**
+ * Returns a handler that logs each rejection, holding back a line identical to
+ * one logged within {@link REPEAT_QUIET_MS}. The next one logged after that
+ * says how many were held back, so the gap is visible. `now` is injectable for
+ * tests.
+ */
+function createRejectionReporter(log, now = () => performance.now()) {
+    const seen = new Map();
+    return (reason, what) => {
+        const line = describeRejection(reason, what);
+        const last = seen.get(line);
+        const at = now();
+        if (last !== undefined && at - last.at < REPEAT_QUIET_MS) {
+            last.held++;
+            return;
+        }
+        seen.set(line, { at, held: 0 });
+        log(last !== undefined && last.held > 0 ? `${line} (${last.held} identical held back)` : line);
+    };
+}
+
+/**
+ * WHAT IT'S FOR: the one rejection reporter the whole plugin shares, writing to
+ * the Stream Deck log. One instance, so the quiet period in `rejection-log.ts`
+ * covers every caller. What to print is decided there, and tested there.
+ */
+const reportRejection = createRejectionReporter((line) => streamDeck.logger.error(line));
+
 const POLL_MS$3 = 2500;
 /**
  * One live key for one coding-agent session, whichever agent that is.
@@ -12566,7 +13032,7 @@ let AiProject = (() => {
          * compares the counter it started with and drops its commit if it moved.
          */
         pressGen = new Map();
-        refresher = new CoalescedRunner(() => this.doRefreshAll());
+        refresher = new CoalescedRunner(() => this.doRefreshAll(), (err) => reportRejection(err, "AI Project poll failed"));
         timer;
         spin = 0;
         tick = 0;
@@ -13546,7 +14012,7 @@ let FocusTmuxWindow = (() => {
         gate = new PressGate();
         visible = new Map();
         timer;
-        refresher = new CoalescedRunner(() => this.doRefreshAll());
+        refresher = new CoalescedRunner(() => this.doRefreshAll(), (err) => reportRejection(err, "Focus tmux poll failed"));
         spin = 0; // poll tick counter — rotates the working spark
         tick = 0; // interval counter for the adaptive idle gate
         /** Last tick saw a frontmost terminal / hot key / working Claude. */
@@ -13784,7 +14250,7 @@ let FocusTmuxWindow = (() => {
                 streamDeck.logger.warn(`Focus tmux dropdown: tmux list-windows failed (${result.stderr || "no server?"}); offering no windows.`);
             if (skipped > 0)
                 streamDeck.logger.warn(`Focus tmux: ${skipped} tmux window(s) left out of the dropdown — no target names them uniquely.`);
-            await streamDeck.ui.current?.sendToPropertyInspector({ event: "getTmuxWindows", items });
+            await streamDeck.ui.sendToPropertyInspector({ event: "getTmuxWindows", items });
         }
     });
     return _classThis;
@@ -15942,29 +16408,6 @@ function defaultWait(ms) {
     return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-const KNOWN_ERROR_NAMES = new Set([
-    "Error",
-    "TypeError",
-    "RangeError",
-    "SyntaxError",
-    "ReferenceError",
-    "EvalError",
-    "URIError",
-    "AggregateError",
-    "DOMException",
-]);
-function errorClass(error) {
-    if (error === null || error === undefined)
-        return typeof error;
-    // An EXACT allowlist of the built-in error types, not a shape check: a
-    // class name is normally a safe identifier, but a dynamically named
-    // constructor can be built from arbitrary text — and a name-shaped secret
-    // would pass any pattern. Anything else logs as the useless-but-safe
-    // "Error", which is the whole point of this function.
-    const ctor = error.constructor;
-    const name = typeof ctor?.name === "string" ? ctor.name : "";
-    return KNOWN_ERROR_NAMES.has(name) ? name : error instanceof Error ? "Error" : typeof error;
-}
 /**
  * One key, two gestures: press inserts the stored text at the cursor; a
  * long-press (the shared PressGate gesture, 500ms) captures whatever's
@@ -17516,7 +17959,10 @@ let WindowRing = (() => {
     return _classThis;
 })();
 
-streamDeck.logger.setLevel(LogLevel.INFO);
+streamDeck.logger.setLevel("info");
+// Without this, the SDK logs the first unhandled rejection and the second one
+// ends the process (see rejection-log.ts).
+process.on("unhandledRejection", (reason) => reportRejection(reason));
 streamDeck.actions.registerAction(new JumpToTab());
 streamDeck.actions.registerAction(new AiProject());
 streamDeck.actions.registerAction(new ScrollWindow());
@@ -17540,5 +17986,9 @@ streamDeck.actions.registerAction(new ArrangeWindow());
 // instead of racing it — this cleanup clears and releases the very pasteboard a
 // gesture would be using.
 void serialize(CLIPBOARD_LANE, () => releaseStash({ runJxaWithArgs, log: (message) => streamDeck.logger.info(`Paste Snippet: ${message}`) }));
-streamDeck.connect();
+// Logged in full, unlike other rejections: it happens before any user text is
+// read. The SDK rejects here when Stream Deck is older than 7.1 or a launch
+// argument is missing. A socket that cannot open does not reject here: the SDK
+// logs it as an uncaught exception and the process exits.
+streamDeck.connect().catch((err) => streamDeck.logger.error(`Could not connect to Stream Deck: ${String(err)}`));
 //# sourceMappingURL=plugin.js.map

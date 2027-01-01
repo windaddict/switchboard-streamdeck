@@ -3,12 +3,12 @@ import streamDeck, {
 	type DialAction,
 	type DialDownEvent,
 	type DialRotateEvent,
-	type JsonValue,
 	type SendToPluginEvent,
 	SingletonAction,
 	type TouchTapEvent,
 	type WillAppearEvent,
 } from "@elgato/streamdeck";
+import type { JsonValue } from "@elgato/utils";
 
 import { describeHelperResult } from "../mac/dial-outcome.js";
 import { rotationSteps } from "../mac/rotation.js";

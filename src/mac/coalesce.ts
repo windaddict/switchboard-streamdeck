@@ -13,7 +13,14 @@ export class CoalescedRunner {
 	private running = false;
 	private pending = false;
 
-	constructor(private readonly job: () => Promise<void>) {}
+	/**
+	 * `onError` receives whatever the job throws. It is required because the
+	 * runner catches: without it a failed poll leaves a stale key and no trace.
+	 */
+	constructor(
+		private readonly job: () => Promise<void>,
+		private readonly onError: (err: unknown) => void,
+	) {}
 
 	/**
 	 * Run the job, or — if it is already running — schedule one rerun after it
@@ -32,9 +39,10 @@ export class CoalescedRunner {
 				this.pending = false;
 				try {
 					await this.job();
-				} catch {
-					// The job owns its error reporting; a throw must not stop a
-					// queued rerun or permanently wedge the runner.
+				} catch (err) {
+					// Reported, not rethrown: a throw must not stop a queued
+					// rerun or permanently wedge the runner.
+					this.onError(err);
 				}
 			} while (this.pending);
 		} finally {

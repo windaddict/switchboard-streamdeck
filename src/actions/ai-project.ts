@@ -65,6 +65,7 @@ import { probeBlocked } from "../mac/blocked-probe.js";
 import { noteClaudeAgentsSource } from "./agents-source-log.js";
 import { expandHome } from "../mac/files.js";
 import { runFocusPress } from "./focus-lock.js";
+import { reportRejection } from "./report-rejection.js";
 
 type AiProjectSettings = {
 	/** Which coding agent this key was taught to follow. Absent until the
@@ -138,7 +139,10 @@ export class AiProject extends SingletonAction<AiProjectSettings> {
 	 * compares the counter it started with and drops its commit if it moved.
 	 */
 	private readonly pressGen = new Map<string, number>();
-	private readonly refresher = new CoalescedRunner(() => this.doRefreshAll());
+	private readonly refresher = new CoalescedRunner(
+		() => this.doRefreshAll(),
+		(err) => reportRejection(err, "AI Project poll failed"),
+	);
 	private timer?: ReturnType<typeof setInterval>;
 	private spin = 0;
 	private tick = 0;

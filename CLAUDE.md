@@ -37,6 +37,8 @@ src/
                             #   a FALLBACK: static ✳ under tmux since 2.1.236; tmux pane-tty
                             #   map), claude-transcript (~/.claude/projects freshness, also
                             #   fallback), claude-project (ps/lsof parsers + state decision)
+  mac/rejection-log.ts      # what to log for an unhandled rejection (wired in plugin.ts);
+                            #   never an error message, which can carry snippet text
   mac/blocked-probe.ts      # pure "is this agent waiting on you, and must the pane be read?"
                             #   (a Claude that reported itself is never scraped)
   mac/{coalesce,serialize,press-gate}.ts  # shared async plumbing (all unit-tested)
@@ -106,7 +108,7 @@ terminal.
 
 ```
 npm run typecheck     # tsc --noEmit
-npm test              # vitest (pure modules) — 1084 tests today
+npm test              # vitest (pure modules) — 1092 tests today
 npm run build         # rollup -> bin/plugin.js, then postbuild runs `streamdeck validate`
 npm run build:helper  # build all 3 Swift helpers UNIVERSAL (scripts/build-helpers.sh);
                       #   auto-signs with Developer ID if that cert is in the keychain
@@ -479,7 +481,8 @@ installed copy ships stale code. The `build` step is gated by `streamdeck valida
   ship (it launches the plugin with `--inspect`). The live check
   (`node-24-live`) passed on 2026-10-05 on SD 7.6.0: Stream Deck fetched
   Node 24.13.1 into `NodeJS/` on relaunch, and the plugin ran on it with no
-  `--inspect`. It ran on 7.6 only; 7.1-7.5 rest on Elgato's schema.
+  `--inspect`. That check ran on 7.6; v2.0.0 has also run
+  on 8.0.1 since 2026-12-30 (`ps`). 7.1-7.5 rest on Elgato's schema.
 - **Multi-actions.** Encoders are never steps. A key step gets keyDown and keyUp
   as one gesture, so `PressGate` never fires and hold-to-capture does not exist.
   The step's face is never drawn. `SupportedInMultiActions` is `true` for Safari
@@ -506,9 +509,20 @@ installed copy ships stale code. The `build` step is gated by `streamdeck valida
   them. The rollup build is unaffected (`@rollup/plugin-typescript` runs tsc).
   Don't drop the `vite` pin, and don't "fix" this by switching to legacy
   decorators: the SDK's `@action` is a standard decorator.
-- **SDK 3.x upgrade is deferred.** `@elgato/streamdeck` stays on 1.4.1. 3.x
-  removes `streamDeck.ui.current`, changes `onDidReceiveSettings` semantics and
-  makes the `DialAction`/`KeyAction` settings generics mandatory. See TODO.md.
+- **SDK 3: `getSettings()` is cached and can reject.** `@elgato/streamdeck` is on
+  3.x (from 1.4.1, 2027-01-01). Three behaviours changed. `getSettings()` answers
+  from an in-process cache, filled by `willAppear` and `didReceiveSettings` and
+  cleared by our own `setSettings`. When it does ask Stream Deck and gets no
+  answer, it rejects after 15 s with the STRING "The request timed out" (1.4.1
+  waited forever). `onDidReceiveSettings` no longer fires for the reply to our own
+  `getSettings()` (the SDK drops events that carry a request id), so never rely
+  on it to repaint. The SDK's `uncaughtException` handler is `process.once`: it logs the
+  first unhandled rejection and the second ends the process. `plugin.ts`
+  therefore routes `unhandledRejection` to `src/mac/rejection-log.ts`; don't
+  remove it. `CoalescedRunner` catches, so it takes a required `onError`. Measured with the built bundle against a fake Stream Deck server
+  that dropped two replies: without the handler the process exited, with it the
+  plugin stayed up. `JsonValue`/`JsonObject` now come from `@elgato/utils`
+  (types only, so a dev dependency).
 - **`fresh` is not `invalidate`.** The three agent scanners (`claude-scan.ts`,
   `codex-scan.ts`, `cursor-scan.ts`) each take a `{ fresh: true }` option
   instead of the older pattern of calling an `invalidateXScan()` before the

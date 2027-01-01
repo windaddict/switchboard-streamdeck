@@ -1,7 +1,6 @@
 import streamDeck, {
 	action,
 	type DidReceiveSettingsEvent,
-	type JsonValue,
 	type KeyAction,
 	type KeyDownEvent,
 	type KeyUpEvent,
@@ -10,6 +9,7 @@ import streamDeck, {
 	type WillAppearEvent,
 	type WillDisappearEvent,
 } from "@elgato/streamdeck";
+import type { JsonValue } from "@elgato/utils";
 
 import {
 	runAppleScript,
@@ -22,43 +22,12 @@ import {
 import { captureViaAx, decideCaptureRoute, type AxDeps } from "../mac/ax-text.js";
 import { captureSnippet, insertSnippet, READ_FRONTMOST_BUNDLE_SCRIPT, SECURE_INPUT_PROBE_SCRIPT, parseSecureInputProbe, safeLogToken, type ClipboardDeps } from "../mac/clipboard-snippet.js";
 import { CLIPBOARD_LANE } from "../mac/pasteboard-stash.js";
+import { errorClass } from "../mac/rejection-log.js";
 import { serialize } from "../mac/serialize.js";
 import { buildSnippetKeyImage, MAX_SNIPPET_BYTES, resolveSnippetFace, withinSizeCap } from "../mac/snippet.js";
 import { svgToDataUri } from "../mac/svg.js";
 import { PressGate } from "../mac/press-gate.js";
 import { respondToAccessibilityCheck } from "./pi-permissions.js";
-
-const KNOWN_ERROR_NAMES: ReadonlySet<string> = new Set([
-	"Error",
-	"TypeError",
-	"RangeError",
-	"SyntaxError",
-	"ReferenceError",
-	"EvalError",
-	"URIError",
-	"AggregateError",
-	"DOMException",
-]);
-
-export /**
- * The constructor name, and NOTHING else. Not `error.name`: that property is
- * writable, and `e.name = "leaked:" + e.message` demonstrably round-trips the
- * message through it — which is exactly the leak this exists to prevent. Not
- * the message, not the stack. A throw from anywhere that touched the
- * selection/snippet text can carry that text, and this action's contract is
- * that such text never reaches a log line at any level.
- */
-function errorClass(error: unknown): string {
-	if (error === null || error === undefined) return typeof error;
-	// An EXACT allowlist of the built-in error types, not a shape check: a
-	// class name is normally a safe identifier, but a dynamically named
-	// constructor can be built from arbitrary text — and a name-shaped secret
-	// would pass any pattern. Anything else logs as the useless-but-safe
-	// "Error", which is the whole point of this function.
-	const ctor = (error as { constructor?: { name?: unknown } }).constructor;
-	const name = typeof ctor?.name === "string" ? ctor.name : "";
-	return KNOWN_ERROR_NAMES.has(name) ? name : error instanceof Error ? "Error" : typeof error;
-}
 
 type PasteSnippetSettings = {
 	content?: string;

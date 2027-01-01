@@ -15,6 +15,7 @@
  */
 
 import streamDeck, { type KeyAction } from "@elgato/streamdeck";
+import type { JsonObject } from "@elgato/utils";
 
 import {
 	describeDroppedPress,
@@ -28,7 +29,7 @@ import { runExclusive } from "../mac/serialize.js";
  * would fight over which ends up frontmost. */
 export const FOCUS_KEY = "iterm-focus";
 
-async function perform(report: FocusReport, key: Pick<KeyAction, "showAlert">): Promise<void> {
+async function perform(report: FocusReport, key: Pick<KeyAction<JsonObject>, "showAlert">): Promise<void> {
 	if (report.level === "warn") streamDeck.logger.warn(report.message);
 	else streamDeck.logger.error(report.message);
 	if (!report.alert) return;
@@ -51,7 +52,7 @@ async function perform(report: FocusReport, key: Pick<KeyAction, "showAlert">): 
  */
 export async function runFocusPress(
 	label: string,
-	key: Pick<KeyAction, "showAlert">,
+	key: Pick<KeyAction<JsonObject>, "showAlert">,
 	task: () => Promise<void>,
 ): Promise<void> {
 	let outcome: Awaited<ReturnType<typeof runExclusive<void>>>;

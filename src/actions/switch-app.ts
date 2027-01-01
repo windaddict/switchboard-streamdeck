@@ -1,6 +1,5 @@
 import streamDeck, {
 	action,
-	type JsonValue,
 	type KeyAction,
 	type KeyDownEvent,
 	type KeyUpEvent,
@@ -8,6 +7,7 @@ import streamDeck, {
 	SingletonAction,
 	type WillDisappearEvent,
 } from "@elgato/streamdeck";
+import type { JsonValue } from "@elgato/utils";
 
 import { runAppleScript } from "../applescript/runner.js";
 import { FRONT_WINDOW_SCRIPT, parseFrontWindow } from "../mac/app-windows.js";

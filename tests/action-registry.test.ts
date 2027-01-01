@@ -7,10 +7,10 @@
  * would ship: a key in the action list that never responds.
  *
  * It executes the real `src/plugin.ts` and every action module it imports.
- * The SDK itself cannot be loaded here: its module reads `manifest.json` from
- * the working directory at import time, which only exists inside Stream Deck.
- * So `action` is a stand-in that does what the SDK's does (SDK 1.4.1,
- * `dist/index.js` `function action`): subclass the target with a
+ * The SDK itself is not loaded here: it reads `manifest.json` from the working
+ * directory when an action registers, and opens a log file there, which only
+ * makes sense inside Stream Deck. So `action` is a stand-in that does what the
+ * SDK's does (SDK 3.0.9, `dist/actions/decorators.js`): subclass the target with a
  * `manifestId` field set from the decorator's `UUID`. The UUIDs compared below
  * are therefore the ones each shipped class passes to `@action`; what this
  * does NOT execute is the SDK's own decorator. The two modules `plugin.ts`
@@ -36,9 +36,8 @@ vi.mock("@elgato/streamdeck", () => {
 		default: {
 			logger,
 			actions: { registerAction: (a: { manifestId?: string }) => registered.push(String(a.manifestId)) },
-			connect: vi.fn(),
+			connect: vi.fn(async () => undefined),
 		},
-		LogLevel: { INFO: "info" },
 		SingletonAction: class {},
 		action:
 			(definition: { UUID: string }) =>

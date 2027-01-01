@@ -1,4 +1,4 @@
-import streamDeck, { LogLevel } from "@elgato/streamdeck";
+import streamDeck from "@elgato/streamdeck";
 
 import { CycleAppWindows } from "./actions/app-windows-dial.js";
 import { AiProject } from "./actions/ai-project.js";
@@ -7,6 +7,7 @@ import { FocusTmuxWindow } from "./actions/focus-tmux.js";
 import { JumpToTab } from "./actions/jump-to-tab.js";
 import { OpenFile } from "./actions/open-file.js";
 import { PasteSnippet } from "./actions/paste-snippet.js";
+import { reportRejection } from "./actions/report-rejection.js";
 import { ScrollWindow } from "./actions/scroll-dial.js";
 import { SwitchApp } from "./actions/switch-app.js";
 import { runJxaWithArgs } from "./applescript/runner.js";
@@ -17,7 +18,11 @@ import { CycleTmuxWindow } from "./actions/tmux-window-dial.js";
 import { TmuxPaneDial } from "./actions/tmux-pane-dial.js";
 import { WindowRing } from "./actions/window-ring.js";
 
-streamDeck.logger.setLevel(LogLevel.INFO);
+streamDeck.logger.setLevel("info");
+
+// Without this, the SDK logs the first unhandled rejection and the second one
+// ends the process (see rejection-log.ts).
+process.on("unhandledRejection", (reason) => reportRejection(reason));
 
 streamDeck.actions.registerAction(new JumpToTab());
 streamDeck.actions.registerAction(new AiProject());
@@ -46,4 +51,8 @@ void serialize(CLIPBOARD_LANE, () =>
 	releaseStash({ runJxaWithArgs, log: (message) => streamDeck.logger.info(`Paste Snippet: ${message}`) }),
 );
 
-streamDeck.connect();
+// Logged in full, unlike other rejections: it happens before any user text is
+// read. The SDK rejects here when Stream Deck is older than 7.1 or a launch
+// argument is missing. A socket that cannot open does not reject here: the SDK
+// logs it as an uncaught exception and the process exits.
+streamDeck.connect().catch((err: unknown) => streamDeck.logger.error(`Could not connect to Stream Deck: ${String(err)}`));

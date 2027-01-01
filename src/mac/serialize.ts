@@ -19,9 +19,10 @@ const chains = new Map<string, Promise<unknown>>();
  * request.
  *
  * Read what this is and is not. It is NOT a proof that a legitimate hold
- * finishes sooner: the locked focus path awaits Stream Deck SDK round-trips
- * (`getSettings`, `showOk`) that have no timeout at all, so no finite upper
- * bound on a healthy hold can be derived from that code. It is a chosen
+ * finishes sooner: the locked focus path awaits Stream Deck SDK calls, and
+ * only `getSettings` has a timeout (15 s, since SDK 3); `showOk` and the other
+ * sends wait on the connection with none, so no finite upper bound on a
+ * healthy hold can be derived from that code. It is a chosen
  * recovery policy, and the tradeoff it makes is explicit in both directions:
  * a healthy press slower than this can be taken from (see the overlap note on
  * {@link runExclusive}), and a genuinely wedged key stays dead until this much
@@ -29,10 +30,11 @@ const chains = new Map<string, Promise<unknown>>();
  *
  * The number is anchored to what IS bounded: the path's subprocesses cap at
  * roughly 39s (three osascript at 8s, three tmux at 5s) if every one times
- * out, so a value below that would take from a press whose slowness is fully
- * explained by bounded work. 45s clears it with a small margin. A press that
- * exceeds 45s is, by construction, one whose extra time came from something
- * unbounded — which is the condition this exists to recover from.
+ * out, and 45s clears that with a small margin. It does NOT clear every bounded
+ * case: a settings reply that arrives just before its 15s timeout, followed by
+ * every subprocess timing out, reaches about 54s, so that press can be taken
+ * from while it is still healthy. Accepted: it needs seven near-timeouts in one
+ * press, and a higher limit would keep a wedged key dead for longer.
  */
 export const MAX_HOLD_MS = 45_000;
 
@@ -88,10 +90,11 @@ export function resetExclusive(): void {
  * next press after the threshold, and a press before it is still dropped.
  *
  * Why it exists: every subprocess in the focus path is bounded (osascript 8s,
- * tmux 5s), but the SDK round-trips around them are not — `getSettings()` waits
- * for a `didReceiveSettings` reply that a dropped websocket message never
- * delivers. A holder stuck on one of those held the key for the life of the
- * process, and because the key is the literal string "iterm-focus" shared by
+ * tmux 5s), but the SDK calls around them were not: until SDK 3,
+ * `getSettings()` waited forever for a `didReceiveSettings` reply that a dropped
+ * websocket message never delivers (it now rejects after 15 s; sends such as
+ * `showOk` still have no timeout). A holder stuck on one of those held the key
+ * for the life of the process, and because the key is the literal string "iterm-focus" shared by
  * every focus action, one lost reply silently killed every one of them until the
  * plugin was restarted.
  *

@@ -3,13 +3,13 @@ import streamDeck, {
 	type DialAction,
 	type DialDownEvent,
 	type DialRotateEvent,
-	type JsonValue,
 	type SendToPluginEvent,
 	SingletonAction,
 	type TouchTapEvent,
 	type WillAppearEvent,
 	type WillDisappearEvent,
 } from "@elgato/streamdeck";
+import type { JsonValue } from "@elgato/utils";
 
 import { runAppleScript, runJxa } from "../applescript/runner.js";
 import {
